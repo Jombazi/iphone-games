@@ -1,0 +1,6 @@
+{
+  "bundle_id": "com.jombazi.sudoku",
+  "title": "Sudoku",
+  "secret_prefix": "IOS",
+  "profile_app_identifier": true
+}
