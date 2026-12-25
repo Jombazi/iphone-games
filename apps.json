@@ -113,6 +113,87 @@
         "entitlements": [],
         "privacy": {}
       }
+    },
+    {
+      "name": "JombTones",
+      "bundleIdentifier": "com.jombazi.apptones",
+      "developerName": "Jombazi",
+      "subtitle": "Pick a sound for each app.",
+      "localizedDescription": "Pick a sound for each app.",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/apptones/Assets.xcassets/AppIcon.appiconset/Icon.png",
+      "category": "utilities",
+      "version": "10.0",
+      "versionDate": "2026-12-25",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/apptones-10/apptones-v10.0.ipa",
+      "size": 186363,
+      "versions": [
+        {
+          "version": "10.0",
+          "buildVersion": "10",
+          "date": "2026-12-25",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/apptones-10/apptones-v10.0.ipa",
+          "size": 186363,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    },
+    {
+      "name": "LivePin",
+      "bundleIdentifier": "com.jombazi.livepin",
+      "developerName": "Jombazi",
+      "subtitle": "Pin notes to the Lock Screen.",
+      "localizedDescription": "Pin notes to the Lock Screen.",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/livepin/Assets.xcassets/AppIcon.appiconset/Icon.png",
+      "category": "productivity",
+      "version": "49.0",
+      "versionDate": "2026-12-25",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/livepin-49/livepin-v49.0.ipa",
+      "size": 827053,
+      "versions": [
+        {
+          "version": "49.0",
+          "buildVersion": "49",
+          "date": "2026-12-25",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/livepin-49/livepin-v49.0.ipa",
+          "size": 827053,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    },
+    {
+      "name": "Cutout",
+      "bundleIdentifier": "com.jombazi.peel",
+      "developerName": "Jombazi",
+      "subtitle": "Turn photos and videos into stickers.",
+      "localizedDescription": "Turn photos and videos into stickers.",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/peel/Assets.xcassets/AppIcon.appiconset/Icon.png",
+      "category": "photo-video",
+      "version": "13.0",
+      "versionDate": "2026-12-25",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/peel-13/peel-v13.0.ipa",
+      "size": 3019462,
+      "versions": [
+        {
+          "version": "13.0",
+          "buildVersion": "13",
+          "date": "2026-12-25",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/peel-13/peel-v13.0.ipa",
+          "size": 3019462,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
     }
   ],
   "news": []
