@@ -64,7 +64,9 @@ private struct ServerState: Decodable {
         shot("1-replies")
         app.buttons[first[0]].tap()
         try wait("the reply is sent") { try !server().sent.isEmpty }
-        try wait("used replies go away") { !app.buttons[first[1]].exists }
+        try wait("used replies go away", seconds: 3) { !app.buttons[first[1]].exists }
+        XCTAssertTrue(app.staticTexts["answering"].exists, "the row should go away before the answer ends")
+        shot("5-answering")
         try wait("new replies follow the next answer") { shows(second) }
         Thread.sleep(forTimeInterval: 0.5)
         shot("2-next")
@@ -72,6 +74,22 @@ private struct ServerState: Decodable {
         XCTAssertFalse(try server().dismissed.isEmpty)
         XCTAssertEqual(boxText, "")
         XCTAssertEqual(try server().redirected, 0, "asked for replies at the redirecting address")
+    }
+
+    func testSwipeShowsTheLastReplyWithoutSending() throws {
+        try launch()
+        try wait("replies appear") { shows(first) }
+        let last = app.buttons[first[2]], edge = app.frame.maxX
+        XCTAssertGreaterThan(last.frame.maxX, edge, "the last reply should start partly off screen")
+        let start = app.buttons[first[1]].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -170, dy: 0)))
+        try wait("the last reply is fully on screen") { last.frame.maxX <= edge && last.frame.minX >= 0 }
+        Thread.sleep(forTimeInterval: 1)
+        shot("6-swiped")
+        XCTAssertEqual(try server().sent, [])
+        XCTAssertEqual(boxText, "")
+        last.tap()
+        try wait("the full text is sent") { try server().sent == [first[2]] }
     }
 
     func testHoldPutsTheTextInTheBox() throws {

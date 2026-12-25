@@ -54,9 +54,12 @@ func signIn() async {
         isResponding = true
         Task { @MainActor in
             await post("/api/sent", text)
-            try? await Task.sleep(for: .seconds(1.5))
             messages.append("Reply to: \(text)")
-            itemsRevision += 1
+            for _ in 0..<80 { // a long streamed answer
+                try? await Task.sleep(for: .milliseconds(100))
+                messages[messages.count - 1] += " word"
+                itemsRevision += 1
+            }
             endedTurns += 1
             isResponding = false
         }
@@ -122,6 +125,7 @@ struct ChatView: View {
                 }
             }
             Text(keychain).font(.caption)
+            if session.isResponding { Text("answering").font(.caption) }
             slots.accessory
             HStack {
                 Box(text: $text, submit: submit).frame(height: 40)

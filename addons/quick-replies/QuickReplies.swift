@@ -152,7 +152,10 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 
     private func show(_ list: [String]) {
         guard list != replies else { return }
-        withAnimation(.snappy(duration: 0.25)) { replies = list }
+        // Never animated: a fade-out could be left on screen while the app streams its answer.
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { replies = list }
     }
 
     private func ask(_ path: String, _ method: String, _ id: String) async -> Answer? {
@@ -196,16 +199,22 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     }
 
     func send(_ text: String) {
+        guard !replies.isEmpty else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let turn = latestTurn, id = last?.id
+        let turn = latestTurn, id = last?.id, shown = replies
+        handledTurn = turn
+        show([])
         Task {
             let sent = await Composer.send(text) { [session, last] in
                 let now = ChatState(session)
                 return now.busy || now.ended != last?.ended
             }
-            guard sent else { return }
-            handledTurn = turn
-            show([])
+            guard sent else {
+                handledTurn = nil
+                let now = ChatState(session)
+                if now.id == id, !now.busy, latestTurn == turn { show(shown) }
+                return
+            }
             if let id { _ = try? await call("dismiss", "POST", chat: id, host: serverHost(session)) }
         }
     }
@@ -304,17 +313,39 @@ private struct RepliesRow: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: 0)
             if !model.replies.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(Array(model.replies.enumerated()), id: \.offset) { index, text in
-                        Chip(text: text, best: index == 0, send: { model.send(text) }, edit: { model.edit(text) })
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(model.replies.enumerated()), id: \.offset) { index, text in
+                            Chip(text: text, best: index == 0, send: { model.send(text) }, edit: { model.edit(text) })
+                        }
                     }
+                    .fixedSize()
                 }
+                .contentMargins(.horizontal, 12, for: .scrollContent)
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .scrollClipDisabled()
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
                 .padding(.bottom, 8)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .id(model.replies)
+                .transition(.identity)
             }
         }
+    }
+}
+
+/// As wide as its text, up to a limit; longer text continues on the next line.
+private struct CappedWidth: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        let width = min(text.sizeThatFits(.unspecified).width.rounded(.up), limit)
+        return CGSize(width: width, height: text.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
     }
 }
 
@@ -326,20 +357,21 @@ private struct Chip: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        Text(text)
-            .font(.footnote)
-            .foregroundStyle(best ? .primary : .secondary)
-            .multilineTextAlignment(.leading)
-            .lineLimit(4)
-            .minimumScaleFactor(0.85)
-            .padding(.horizontal, 10)
+        CappedWidth(limit: 280) {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(best ? .primary : .secondary)
+                .multilineTextAlignment(.leading)
+        }
+            .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity, alignment: .leading)
+            .frame(minWidth: 44, minHeight: 44, maxHeight: .infinity)
             .background(.regularMaterial, in: shape)
             .overlay(shape.strokeBorder(best ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator), lineWidth: 1))
             .contentShape(shape)
-            .gesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in edit() }
-                .exclusively(before: TapGesture().onEnded(send)))
+            // In this order a swipe that starts on a reply still scrolls the row.
+            .onTapGesture(perform: send)
+            .onLongPressGesture(minimumDuration: 0.45, perform: edit)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(text)
             .accessibilityAddTraits(.isButton)
