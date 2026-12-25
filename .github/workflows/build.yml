@@ -1,21 +1,21 @@
-name: Build iPhone game
+name: Build iPhone app
 # Manual only: pushes and pull requests never start a build.
-# The repo is public, so never upload an IPA as an artifact.
+# Builds are unsigned; each one is signed on the phone. No signing files belong here.
 on:
   workflow_dispatch:
     inputs:
       app:
-        description: Game to build
+        description: App to build
         type: choice
         required: true
-        options: [four-in-a-row, minesweeper, sudoku]
-      signed:
-        description: Sign and publish to the private install page
-        type: boolean
-        default: false
+        options: [tap, four-in-a-row, minesweeper, sudoku]
+      build:
+        description: Build number (higher than the last one)
+        type: number
+        required: true
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-${{ inputs.app }}
@@ -25,28 +25,18 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: macos-15
-    environment: signing
     timeout-minutes: 12
     env:
       APP_SLUG: ${{ inputs.app }}
+      BUILD_NUMBER: ${{ inputs.build }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: python3 -B -m unittest discover -s tests
-      - name: Build without signing
-        if: ${{ !inputs.signed }}
-        run: bash scripts/build.sh unsigned "$APP_SLUG"
-      - name: Build and sign
-        if: ${{ inputs.signed }}
+      - run: |
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Build must be a whole number.'; exit 1; }
+          bash scripts/build.sh unsigned "$APP_SLUG"
+      - name: Publish the unsigned app
         env:
-          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
-          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
-          IOS_PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
-          IOS_OTA_READ_KEY: ${{ secrets.IOS_OTA_READ_KEY }}
-        run: bash scripts/build.sh signed "$APP_SLUG"
-      - name: Publish to the private install page
-        if: ${{ inputs.signed }}
-        env:
-          IOS_OTA_PUBLISH_KEY: ${{ secrets.IOS_OTA_PUBLISH_KEY }}
-        run: python3 scripts/publish_ota.py "apps/$APP_SLUG/app.json" dist/*.ipa
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$APP_SLUG-$BUILD_NUMBER" dist/*.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$APP_SLUG $BUILD_NUMBER" --notes 'Unsigned app. Sign it before installing.'

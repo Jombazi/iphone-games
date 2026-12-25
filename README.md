@@ -1,4 +1,7 @@
-# iPhone games
+# iPhone apps
 
-Source code for my iPhone games: Four in a Row, Minesweeper and Sudoku.
-Builds are started by hand from the Actions tab. Signed apps go to a private install page and are never attached to a build here.
+Source code for my iPhone apps. Builds are started by hand and published unsigned.
+
+Add this link as a source in FlareStore, then sign the app with your own certificate:
+
+`https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps.json`

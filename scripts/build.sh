@@ -95,7 +95,7 @@ if [[ "$mode" == signed && "${USE_APP_GROUP:-}" == true ]]; then
   app_group=$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["com.apple.security.application-groups"][0])' "$work/entitlements.plist")
 fi
 
-builds=(1 2)
+builds=("${BUILD_NUMBER:-1}")
 if [[ "$mode" == signed ]]; then
   # Live build on the install page + 1 (shared by GitHub Actions and Codemagic).
   builds=("$(python3 -B scripts/next_build.py "$bundle_id")")
