@@ -360,7 +360,7 @@ private struct Chip: View {
         CappedWidth(limit: 280) {
             Text(text)
                 .font(.footnote)
-                .foregroundStyle(best ? .primary : .secondary)
+                .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
         }
             .padding(.horizontal, 12)
