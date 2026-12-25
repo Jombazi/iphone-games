@@ -1,6 +1,7 @@
 """Simulator test: fake server here, real touches in ui/UITests.swift. run.py <Host.app> <screenshots folder>"""
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -84,9 +85,9 @@ simctl("boot", DEVICE, check=False)
 simctl("bootstatus", DEVICE, "-b")
 simctl("install", DEVICE, APP)
 
-work = Path(tempfile.mkdtemp())
-subprocess.run(["xcodegen", "generate", "--quiet", "--spec", str(Path(__file__).parent / "ui/project.yml"),
-                "--project", str(work)], check=True)
+work = Path(tempfile.mkdtemp()).resolve() / "ui"
+shutil.copytree(Path(__file__).resolve().parent / "ui", work)
+subprocess.run(["xcodegen", "generate", "--quiet"], cwd=work, check=True)
 test = subprocess.run(["xcodebuild", "test", "-project", str(work / "QuickRepliesUI.xcodeproj"), "-scheme", "Dummy",
                        "-destination", f"id={DEVICE}", "-parallel-testing-enabled", "NO",
                        "-resultBundlePath", str(work / "result.xcresult"), "-derivedDataPath", str(work / "derived")],
