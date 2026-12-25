@@ -1,0 +1,10 @@
+{
+  "bundle_id": "com.jombazi.peel",
+  "title": "Cutout",
+  "url_schemes": [
+    "cutout"
+  ],
+  "share_activation": {
+    "NSExtensionActivationSupportsImageWithMaxCount": 1
+  }
+}

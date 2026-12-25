@@ -1,0 +1,10 @@
+{
+  "bundle_id": "com.jombazi.livepin",
+  "title": "LivePin",
+  "url_schemes": [
+    "livepin"
+  ],
+  "widget_min_ios": "18.0",
+  "min_ios": "18.0",
+  "app_intents": true
+}

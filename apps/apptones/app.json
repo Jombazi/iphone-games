@@ -1,0 +1,8 @@
+{
+  "bundle_id": "com.jombazi.apptones",
+  "title": "JombTones",
+  "url_schemes": [
+    "apptones"
+  ],
+  "app_intents": true
+}

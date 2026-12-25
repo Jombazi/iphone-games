@@ -8,7 +8,7 @@ on:
         description: App to build
         type: choice
         required: true
-        options: [tap, four-in-a-row, minesweeper, sudoku]
+        options: [tap, four-in-a-row, minesweeper, sudoku, apptones, livepin, peel]
       build:
         description: Build number (higher than the last one)
         type: number
@@ -35,6 +35,12 @@ jobs:
           persist-credentials: false
       - run: |
           [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Build must be a whole number.'; exit 1; }
+          d="apps/$APP_SLUG"
+          if compgen -G "$d/*Tests.swift" >/dev/null; then
+            src=("$d/App.swift"); [[ -f "$d/Shared.swift" ]] && src+=("$d/Shared.swift")
+            xcrun swiftc -O -parse-as-library "${src[@]}" "$d"/*Tests.swift -o "$RUNNER_TEMP/tests"
+            "$RUNNER_TEMP/tests"
+          fi
           bash scripts/build.sh unsigned "$APP_SLUG"
       - name: Publish the unsigned app
         env:

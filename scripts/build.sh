@@ -30,6 +30,11 @@ if [[ "$app_intents" == true ]]; then
   # Opt-in (app.json "app_intents": true): Shortcuts actions need the metadata Xcode normally generates.
   bash scripts/app_intents.sh "$slug" "$sdk" "arm64-apple-ios$app_min" "$bundle_id" "$app" "$work" "${sources[@]}"
 else
+  if [[ "$slug" == peel ]]; then
+    bash "$app_dir/build-codec.sh" "$sdk" arm64-apple-ios16.0 "$work/libPeelWebP.a"
+    sources+=("$app_dir/Media.swift" "$app_dir/Editor.swift" "$work/libPeelWebP.a")
+    cp "$app_dir/Codec-LICENSE" "$app/Codec-LICENSE.txt"
+  fi
   xcrun --sdk iphoneos swiftc -parse-as-library -O -sdk "$sdk" \
     -target "arm64-apple-ios$app_min" "${sources[@]}" -o "$app/$slug"
 fi
