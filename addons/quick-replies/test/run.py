@@ -105,14 +105,32 @@ def middle(element):
     return str(round(f["x"] + f["width"] / 2)), str(round(f["y"] + f["height"] / 2))
 
 
+def touch(attempts):
+    """First way of touching the screen that the tap tool accepts; prints why the others failed."""
+    for number, attempt in enumerate(attempts):
+        if number == len(attempts) - 1:
+            subprocess.run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", DEVICE], check=False)
+            time.sleep(8)
+        result = subprocess.run(["axe", *attempt, "--udid", DEVICE], capture_output=True, text=True)
+        if result.returncode == 0:
+            print("touched with:", " ".join(attempt[:1] + attempt[5:]) or "point", flush=True)
+            return
+        print("touch failed:", attempt, (result.stderr + result.stdout).strip()[:1500], flush=True)
+    print(subprocess.run(["axe", "doctor", "--udid", DEVICE], capture_output=True, text=True).stdout[:3000])
+    raise SystemExit("FAILED: the tap tool cannot touch this simulator")
+
+
 def tap(label):
     x, y = middle(find(label))
-    run("axe", "tap", "-x", x, "-y", y, "--udid", DEVICE)
+    point = ["tap", "-x", x, "-y", y]
+    touch([point, point + ["--tap-style", "physical"], point + ["--tap-style", "simulator"],
+           ["touch", "-x", x, "-y", y, "--down", "--up", "--delay", "0.05"], point])
 
 
 def hold(label):
     x, y = middle(find(label))
-    run("axe", "touch", "-x", x, "-y", y, "--down", "--up", "--delay", "1", "--udid", DEVICE)
+    long = ["touch", "-x", x, "-y", y, "--down", "--up", "--delay", "1"]
+    touch([long, ["tap", "-x", x, "-y", y, "--hold", "1"], long])
 
 
 def shot(name):
