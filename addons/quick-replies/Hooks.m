@@ -18,9 +18,13 @@ static BOOL isSignIn(NSString *header) {
     return [key isEqual:@"authorization"] || [key isEqual:@"cookie"] || [key containsString:@"token"];
 }
 
-static BOOL hasSignIn(HQRServer *server) {
-    for (NSString *name in server.headers) if (isSignIn(name)) return YES;
+static BOOL hasSignInHeaders(NSDictionary *headers) {
+    for (id name in headers) if ([name isKindOfClass:NSString.class] && isSignIn(name)) return YES;
     return NO;
+}
+
+static BOOL hasSignIn(HQRServer *server) {
+    return hasSignInHeaders(server.headers);
 }
 
 static void remember(NSURLSessionTask *task) {
@@ -97,7 +101,11 @@ HQRServer *HQRServerForHost(NSString *host) {
     @synchronized (servers) {
         server = host ? servers[host.lowercaseString] : servers.count == 1 ? servers.allValues.firstObject : nil;
     }
-    if (server && !hasSignIn(server)) server.configuration = signedInConfiguration(server.base) ?: server.configuration;
+    if (!server || hasSignIn(server)) return server;
+    NSURLSessionConfiguration *signedIn = signedInConfiguration(server.base);
+    if (signedIn) server.configuration = signedIn;
+    // A plain http address the app never signed in to is usually one that only redirects. Wait for the real one.
+    else if (![server.base hasPrefix:@"https:"] && !hasSignInHeaders(server.configuration.HTTPAdditionalHeaders)) return nil;
     return server;
 }
 
