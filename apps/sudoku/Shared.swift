@@ -211,12 +211,19 @@ struct SudokuGame: Codable {
         let previous = try c.decodeIfPresent([Snapshot].self, forKey: .past) ?? []
         let next = try c.decodeIfPresent([Snapshot].self, forKey: .future) ?? []
         func acceptable(_ s: Snapshot) -> Bool {
-            s.entries.count == 81 && s.notes.count == 81 && s.eliminations.count == 81 && (0..<81).allSatisfy { i in
-                (0...9).contains(s.entries[i]) && (s.notes[i] & ~allDigits) == 0 &&
-                (s.eliminations[i] & ~allDigits) == 0 && (s.eliminations[i] & bit(p.solution[i])) == 0 &&
-                (p.givens[i] == 0 || s.entries[i] == p.givens[i]) &&
-                (s.entries[i] == 0 || s.notes[i] == 0)
+            guard s.entries.count == 81, s.notes.count == 81, s.eliminations.count == 81 else { return false }
+            for i in 0..<81 {
+                let entry: Int = s.entries[i]
+                let given: Int = p.givens[i]
+                let note: UInt16 = s.notes[i]
+                let eliminated: UInt16 = s.eliminations[i]
+                guard entry >= 0, entry <= 9 else { return false }
+                guard note & ~allDigits == 0, eliminated & ~allDigits == 0 else { return false }
+                guard eliminated & bit(p.solution[i]) == 0 else { return false }
+                guard given == 0 || entry == given else { return false }
+                guard entry == 0 || note == 0 else { return false }
             }
+            return true
         }
         guard acceptable(Snapshot(entries: e, notes: n, eliminations: eliminated)), previous.allSatisfy(acceptable), next.allSatisfy(acceptable) else {
             throw DecodingError.dataCorruptedError(forKey: .entries, in: c, debugDescription: "Invalid game state")
