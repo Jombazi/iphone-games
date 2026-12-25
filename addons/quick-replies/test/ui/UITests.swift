@@ -7,6 +7,7 @@ private struct ServerState: Decodable {
     var reports: [String]
     var refused: Int
     var generated: Int
+    var redirected: Int
 }
 
 @MainActor final class UITests: XCTestCase {
@@ -70,6 +71,7 @@ private struct ServerState: Decodable {
         XCTAssertEqual(try server().sent, [first[0]])
         XCTAssertFalse(try server().dismissed.isEmpty)
         XCTAssertEqual(boxText, "")
+        XCTAssertEqual(try server().redirected, 0, "asked for replies at the redirecting address")
     }
 
     func testHoldPutsTheTextInTheBox() throws {
@@ -97,7 +99,7 @@ private struct ServerState: Decodable {
     }
 
     func testWithoutKeyboardSendNothingIsLost() throws {
-        try launch("-noKeyboardSend")
+        try launch("-noKeyboardSend", "-bearer")
         try wait("replies appear") { shows(first) }
         app.buttons[first[1]].tap()
         try wait("sent by the Send button, or left in the box") {

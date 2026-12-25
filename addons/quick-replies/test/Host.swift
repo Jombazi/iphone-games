@@ -4,7 +4,28 @@ import Security
 import SwiftUI
 import UIKit
 
-let base = "http://127.0.0.1:8765"
+let typed = "http://127.0.0.1:8765" // what the user enters; it only redirects
+let base = "https://127.0.0.1:8766"
+let usesBearer = ProcessInfo.processInfo.arguments.contains("-bearer")
+
+/// Keeps the sign-in cookie, like the real app's own session.
+let signedIn = URLSession(configuration: .ephemeral)
+/// Has no sign-in, like the real app's address and status checks.
+let checks = URLSession(configuration: .ephemeral)
+
+func signIn() async {
+    _ = try? await checks.data(from: URL(string: typed + "/api/auth/providers")!)
+    _ = try? await checks.data(from: URL(string: typed + "/api/sessions")!)
+    var login = URLRequest(url: URL(string: base + "/auth/password-login")!)
+    login.httpMethod = "POST"
+    if !usesBearer { _ = try? await signedIn.data(for: login) }
+    Task {
+        while true {
+            _ = try? await checks.data(from: URL(string: base + "/api/status")!)
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+}
 
 @Observable final class HermesConnection {
     var activeURL: URL? = URL(string: base)
@@ -24,8 +45,8 @@ let base = "http://127.0.0.1:8765"
         parts.queryItems = [URLQueryItem(name: "text", value: text)]
         var request = URLRequest(url: parts.url!)
         request.httpMethod = "POST"
-        request.setValue("Bearer test", forHTTPHeaderField: "Authorization")
-        _ = try? await URLSession.shared.data(for: request)
+        if usesBearer { request.setValue("Bearer test", forHTTPHeaderField: "Authorization") }
+        _ = try? await signedIn.data(for: request)
     }
 
     func send(_ text: String) {
@@ -113,6 +134,7 @@ struct ChatView: View {
         }
         .preferredColorScheme(.dark)
         .task {
+            await signIn()
             let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "test", kSecAttrAccount: "test",
                                          kSecAttrAccessGroup: "OTHERTEAM.other.app"]
             SecItemDelete(item as CFDictionary)

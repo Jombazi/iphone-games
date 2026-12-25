@@ -8,38 +8,55 @@
 // MARK: Sign-in reuse. Remembers in memory only how the app calls its own server.
 
 static NSMutableDictionary<NSString *, HQRServer *> *servers;
+static NSHashTable<NSURLSession *> *sessions;
 static void (*originalResume)(id, SEL);
+static NSURLSession *(*originalSession)(id, SEL, NSURLSessionConfiguration *);
+static NSURLSession *(*originalDelegateSession)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *);
+
+static BOOL isSignIn(NSString *header) {
+    NSString *key = header.lowercaseString;
+    return [key isEqual:@"authorization"] || [key isEqual:@"cookie"] || [key containsString:@"token"];
+}
+
+static BOOL hasSignIn(HQRServer *server) {
+    for (NSString *name in server.headers) if (isSignIn(name)) return YES;
+    return NO;
+}
 
 static void remember(NSURLSessionTask *task) {
     NSURLRequest *request = task.originalRequest;
     NSString *address = request.URL.absoluteString;
     if (!request.URL.host || ![request.URL.scheme hasPrefix:@"http"]) return;
     NSRange api = [address rangeOfString:@"/api/"];
-    if (api.location == NSNotFound || [address containsString:@"/api/plugins/quick-replies/"]) return;
+    if (api.location == NSNotFound) return;
+    // Checks made before or without signing in say nothing about how to call the server.
+    NSString *path = [address substringFromIndex:api.location];
+    for (NSString *other in @[@"/api/plugins/quick-replies/", @"/api/status", @"/api/auth/"])
+        if ([path hasPrefix:other]) return;
 
     NSMutableDictionary *headers = [NSMutableDictionary dictionary];
-    BOOL signedIn = NO;
     for (NSString *name in request.allHTTPHeaderFields) {
         NSString *key = name.lowercaseString;
         if ([key hasPrefix:@"content-"] || [key hasPrefix:@"accept"] || [key hasPrefix:@"if-"] || [key isEqual:@"range"]) continue;
         headers[name] = request.allHTTPHeaderFields[name];
-        if ([key isEqual:@"authorization"] || [key isEqual:@"cookie"] || [key containsString:@"token"]) signedIn = YES;
-    }
-    NSURLSessionConfiguration *configuration = nil;
-    if ([task respondsToSelector:NSSelectorFromString(@"session")]) {
-        @try {
-            id session = [task valueForKey:@"session"];
-            if ([session isKindOfClass:NSURLSession.class]) configuration = [session configuration];
-        } @catch (NSException *) {}
     }
     HQRServer *server = [HQRServer new];
     server.base = [address substringToIndex:api.location];
     server.headers = headers;
-    server.configuration = configuration;
+    if ([task respondsToSelector:NSSelectorFromString(@"session")]) {
+        @try {
+            id session = [task valueForKey:@"session"];
+            if ([session isKindOfClass:NSURLSession.class]) server.configuration = [session configuration];
+        } @catch (NSException *) {}
+    }
     NSString *host = request.URL.host.lowercaseString;
     @synchronized (servers) {
-        // A request without sign-in details never replaces one that has them.
-        if (signedIn || !servers[host]) servers[host] = server;
+        HQRServer *known = servers[host];
+        // The newest request wins, except one that is less secure or drops the sign-in.
+        if ([known.base hasPrefix:@"https:"] && ![server.base hasPrefix:@"https:"]) return;
+        BOOL upgrade = [server.base hasPrefix:@"https:"] && ![known.base hasPrefix:@"https:"];
+        if (known && !upgrade && hasSignIn(known) && !hasSignIn(server)) return;
+        servers[host] = server;
     }
 }
 
@@ -48,11 +65,40 @@ static void hookedResume(NSURLSessionTask *self, SEL command) {
     originalResume(self, command);
 }
 
-HQRServer *HQRServerForHost(NSString *host) {
-    @synchronized (servers) {
-        if (host) return servers[host.lowercaseString];
-        return servers.count == 1 ? servers.allValues.firstObject : nil;
+static NSURLSession *keep(NSURLSession *session) {
+    if (session) @synchronized (sessions) { [sessions addObject:session]; }
+    return session;
+}
+
+static NSURLSession *hookedSession(id self, SEL command, NSURLSessionConfiguration *configuration) {
+    return keep(originalSession(self, command, configuration));
+}
+
+static NSURLSession *hookedDelegateSession(id self, SEL command, NSURLSessionConfiguration *configuration, id delegate,
+                                           NSOperationQueue *queue) {
+    return keep(originalDelegateSession(self, command, configuration, delegate, queue));
+}
+
+/// The app may keep its sign-in cookie in a session's cookie store instead of the request headers.
+static NSURLSessionConfiguration *signedInConfiguration(NSString *base) {
+    NSURL *url = [NSURL URLWithString:[base stringByAppendingString:@"/api/plugins/quick-replies/"]];
+    if (!url) return nil;
+    NSArray<NSURLSession *> *all;
+    @synchronized (sessions) { all = sessions.allObjects; }
+    for (NSURLSession *session in [all arrayByAddingObject:NSURLSession.sharedSession]) {
+        NSURLSessionConfiguration *configuration = session.configuration;
+        if ([configuration.HTTPCookieStorage cookiesForURL:url].count) return configuration;
     }
+    return nil;
+}
+
+HQRServer *HQRServerForHost(NSString *host) {
+    HQRServer *server;
+    @synchronized (servers) {
+        server = host ? servers[host.lowercaseString] : servers.count == 1 ? servers.allValues.firstObject : nil;
+    }
+    if (server && !hasSignIn(server)) server.configuration = signedInConfiguration(server.base) ?: server.configuration;
+    return server;
 }
 
 void HQRForgetServer(HQRServer *server) {
@@ -75,6 +121,15 @@ static void hookRequests(void) {
     method_setImplementation(method, (IMP)hookedResume);
     [task cancel];
     [session invalidateAndCancel];
+
+    Class meta = object_getClass(NSURLSession.class);
+    Method create = class_getInstanceMethod(meta, @selector(sessionWithConfiguration:));
+    originalSession = (NSURLSession *(*)(id, SEL, NSURLSessionConfiguration *))method_getImplementation(create);
+    method_setImplementation(create, (IMP)hookedSession);
+    create = class_getInstanceMethod(meta, @selector(sessionWithConfiguration:delegate:delegateQueue:));
+    originalDelegateSession = (NSURLSession *(*)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *))
+        method_getImplementation(create);
+    method_setImplementation(create, (IMP)hookedDelegateSession);
 }
 
 // MARK: A re-signed copy has no access to the original app's keychain or shared folder.
@@ -129,6 +184,7 @@ static NSURL *hookedContainer(NSFileManager *self, SEL command, NSString *group)
 __attribute__((constructor)) static void start(void) {
     @autoreleasepool {
         servers = [NSMutableDictionary dictionary];
+        sessions = [NSHashTable weakObjectsHashTable];
         hookRequests();
         Method container = class_getInstanceMethod(NSFileManager.class,
                                                    @selector(containerURLForSecurityApplicationGroupIdentifier:));
