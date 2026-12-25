@@ -256,7 +256,11 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         let draft = box.text ?? ""
         fill(box, text)
         let submit = NSSelectorFromString("submitFromKeyboard")
-        for press in [{ if box.responds(to: submit) { _ = box.perform(submit) } }, pressSend] {
+        let presses: [@MainActor () -> Void] = [
+            { if box.responds(to: submit) { _ = box.perform(submit) } },
+            { pressSend() },
+        ]
+        for press in presses {
             try? await Task.sleep(for: .milliseconds(150))
             press()
             for _ in 0..<12 {
