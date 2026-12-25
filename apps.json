@@ -32,6 +32,60 @@
         "entitlements": [],
         "privacy": {}
       }
+    },
+    {
+      "name": "Four in a Row",
+      "bundleIdentifier": "com.jombazi.fourinarow",
+      "developerName": "Jombazi",
+      "subtitle": "Connect four in a row to win.",
+      "localizedDescription": "Connect four in a row to win.",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/four-in-a-row/Assets.xcassets/AppIcon.appiconset/Icon.png",
+      "category": "games",
+      "version": "27.0",
+      "versionDate": "2026-12-25",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/four-in-a-row-27/four-in-a-row-v27.0.ipa",
+      "size": 240530,
+      "versions": [
+        {
+          "version": "27.0",
+          "buildVersion": "27",
+          "date": "2026-12-25",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/four-in-a-row-27/four-in-a-row-v27.0.ipa",
+          "size": 240530,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    },
+    {
+      "name": "Minesweeper",
+      "bundleIdentifier": "app.nectarine8050.taurus4272",
+      "developerName": "Jombazi",
+      "subtitle": "Clear the board without hitting a mine.",
+      "localizedDescription": "Clear the board without hitting a mine.",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/minesweeper/Assets.xcassets/AppIcon.appiconset/Icon.png",
+      "category": "games",
+      "version": "24.0",
+      "versionDate": "2026-12-25",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/minesweeper-24/minesweeper-v24.0.ipa",
+      "size": 697326,
+      "versions": [
+        {
+          "version": "24.0",
+          "buildVersion": "24",
+          "date": "2026-12-25",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/minesweeper-24/minesweeper-v24.0.ipa",
+          "size": 697326,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
     }
   ],
   "news": []
