@@ -1,0 +1,111 @@
+// Real touches on the patched stand-in app. The fake server in run.py records what it receives.
+import XCTest
+
+private struct ServerState: Decodable {
+    var sent: [String]
+    var dismissed: [Int]
+    var reports: [String]
+    var refused: Int
+    var generated: Int
+}
+
+@MainActor final class UITests: XCTestCase {
+    private let app = XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.host")
+    private let first = ["Yes, go ahead", "No, leave it", "What would change if you did that, and can it be undone later?"]
+    private let second = ["Now test it", "نعم، تابع من فضلك", "Stop"]
+
+    private func get(_ path: String) throws -> Data {
+        try Data(contentsOf: URL(string: "http://127.0.0.1:8765/test/" + path)!)
+    }
+
+    private func server() throws -> ServerState {
+        try JSONDecoder().decode(ServerState.self, from: get("state"))
+    }
+
+    private func launch(_ arguments: String...) throws {
+        continueAfterFailure = false
+        app.terminate()
+        _ = try get("reset")
+        app.launchArguments = arguments
+        app.launch()
+    }
+
+    private func wait(_ what: String, seconds: Double = 25, _ test: () throws -> Bool) throws {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if try test() { return }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        shot("failed")
+        XCTFail("\(what); server: \(try server()); box: \(boxText); buttons: \(app.buttons.allElementsBoundByIndex.map(\.label))")
+    }
+
+    private func shot(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+
+    private func shows(_ replies: [String]) -> Bool { replies.allSatisfy { app.buttons[$0].exists } }
+    private var box: XCUIElement { app.textViews["box"] }
+    private var boxText: String { box.value as? String ?? "" }
+
+    func testTapSendsOnceAndNewRepliesFollow() throws {
+        try launch()
+        try wait("three replies appear") { shows(first) }
+        XCTAssertEqual(try server().generated, 1)
+        try wait("keychain and shared folder work") {
+            let reports = try server().reports
+            return reports.contains("keychain 0 0 saved") && reports.contains("folder ok")
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        shot("1-replies")
+        app.buttons[first[0]].tap()
+        try wait("the reply is sent") { try !server().sent.isEmpty }
+        try wait("used replies go away") { !app.buttons[first[1]].exists }
+        try wait("new replies follow the next answer") { shows(second) }
+        Thread.sleep(forTimeInterval: 0.5)
+        shot("2-next")
+        XCTAssertEqual(try server().sent, [first[0]])
+        XCTAssertFalse(try server().dismissed.isEmpty)
+        XCTAssertEqual(boxText, "")
+    }
+
+    func testHoldPutsTheTextInTheBox() throws {
+        try launch()
+        try wait("replies appear") { shows(first) }
+        app.buttons[first[1]].press(forDuration: 1)
+        try wait("the text is in the box") { boxText == first[1] }
+        Thread.sleep(forTimeInterval: 2)
+        shot("3-hold")
+        XCTAssertEqual(try server().sent, [])
+    }
+
+    func testTapKeepsAHalfWrittenMessage() throws {
+        try launch()
+        try wait("replies appear") { shows(first) }
+        box.tap()
+        box.typeText("my draft")
+        try wait("the draft is typed") { boxText.lowercased() == "my draft" }
+        let draft = boxText
+        shot("4-keyboard")
+        app.buttons[first[1]].tap()
+        try wait("the reply is sent") { try !server().sent.isEmpty }
+        try wait("the draft is back") { boxText == draft }
+        XCTAssertEqual(try server().sent, [first[1]])
+    }
+
+    func testWithoutKeyboardSendNothingIsLost() throws {
+        try launch("-noKeyboardSend")
+        try wait("replies appear") { shows(first) }
+        app.buttons[first[1]].tap()
+        try wait("sent by the Send button, or left in the box") {
+            try server().sent == [first[1]] || boxText == first[1]
+        }
+        Thread.sleep(forTimeInterval: 4)
+        let sent = try server().sent
+        XCTAssertTrue(sent == [first[1]] || (sent.isEmpty && boxText == first[1]), "sent \(sent), box \(boxText)")
+        print("FALLBACK:", sent.isEmpty ? "text left in the box" : "Send button")
+    }
+}

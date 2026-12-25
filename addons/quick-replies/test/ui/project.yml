@@ -1,0 +1,24 @@
+name: QuickRepliesUI
+options:
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  SWIFT_VERSION: "5.0"
+  GENERATE_INFOPLIST_FILE: YES
+targets:
+  Dummy: # Apple's UI tests need an app target; the app under test is the patched Host.app.
+    type: application
+    platform: iOS
+    sources: [Dummy.swift]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.jombazi.quickreplies.dummy
+    scheme:
+      testTargets: [UITests]
+  UITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests.swift]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.jombazi.quickreplies.uitests
+    dependencies:
+      - target: Dummy
