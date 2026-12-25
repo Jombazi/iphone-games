@@ -1,0 +1,38 @@
+{
+  "name": "Jombazi Apps",
+  "identifier": "com.jombazi.apps",
+  "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/tap/Assets.xcassets/AppIcon.appiconset/Icon.png",
+  "website": "https://github.com/Jombazi/iphone-games",
+  "apps": [
+    {
+      "name": "Tap",
+      "bundleIdentifier": "com.jombazi.tap",
+      "developerName": "Jombazi",
+      "subtitle": "A simple tap counter.",
+      "localizedDescription": "Tap the button to count. Your count is saved.",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/tap/Assets.xcassets/AppIcon.appiconset/Icon.png",
+      "tintColor": "#5856D6",
+      "category": "utilities",
+      "version": "1.0",
+      "versionDate": "2026-12-25",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/tap-1/tap-v1.0.ipa",
+      "size": 30698,
+      "versions": [
+        {
+          "version": "1.0",
+          "buildVersion": "1",
+          "date": "2026-12-25",
+          "localizedDescription": "First version.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/tap-1/tap-v1.0.ipa",
+          "size": 30698,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}
