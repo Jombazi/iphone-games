@@ -86,6 +86,33 @@
         "entitlements": [],
         "privacy": {}
       }
+    },
+    {
+      "name": "Sudoku",
+      "bundleIdentifier": "com.jombazi.sudoku",
+      "developerName": "Jombazi",
+      "subtitle": "Classic number puzzles.",
+      "localizedDescription": "Classic number puzzles.",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/sudoku/Assets.xcassets/AppIcon.appiconset/Icon.png",
+      "category": "games",
+      "version": "3.0",
+      "versionDate": "2026-12-25",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/sudoku-3/sudoku-v3.0.ipa",
+      "size": 383553,
+      "versions": [
+        {
+          "version": "3.0",
+          "buildVersion": "3",
+          "date": "2026-12-25",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/sudoku-3/sudoku-v3.0.ipa",
+          "size": 383553,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
     }
   ],
   "news": []
