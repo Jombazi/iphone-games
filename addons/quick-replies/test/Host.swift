@@ -1,0 +1,136 @@
+// Stand-in app for testing the add-on in the simulator. Only the names match the real app.
+import Observation
+import Security
+import SwiftUI
+import UIKit
+
+let base = "http://127.0.0.1:8765"
+
+@Observable final class HermesConnection {
+    var activeURL: URL? = URL(string: base)
+}
+
+@Observable final class ChatSession {
+    var storedSessionID: String? = "chat-1"
+    var isResponding = false
+    var submissionsInFlight = 0
+    var itemsRevision = 0
+    @ObservationIgnored var endedTurns = 0
+    var connection = HermesConnection()
+    var messages = ["Shall I go ahead?"]
+
+    func post(_ path: String, _ text: String) async {
+        var parts = URLComponents(string: base + path)!
+        parts.queryItems = [URLQueryItem(name: "text", value: text)]
+        var request = URLRequest(url: parts.url!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer test", forHTTPHeaderField: "Authorization")
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    func send(_ text: String) {
+        messages.append(text)
+        isResponding = true
+        Task { @MainActor in
+            await post("/api/sent", text)
+            try? await Task.sleep(for: .seconds(1.5))
+            messages.append("Reply to: \(text)")
+            itemsRevision += 1
+            endedTurns += 1
+            isResponding = false
+        }
+    }
+}
+
+struct ChatGoalComposerAccessory: View {
+    let session: ChatSession
+    let onRequest: (Int) -> Void
+    var body: some View { EmptyView() }
+}
+
+@objc(_TtC18HermesMobileChatUI22ChatImagePasteTextView) final class PasteTextView: UITextView {
+    var onHardwareSubmit: (() -> Void)?
+    @objc func submitFromKeyboard() { onHardwareSubmit?() }
+}
+
+struct Box: UIViewRepresentable {
+    @Binding var text: String
+    let submit: () -> Void
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: Box
+        init(_ parent: Box) { self.parent = parent }
+        func textViewDidChange(_ view: UITextView) { parent.text = view.text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> PasteTextView {
+        let view = PasteTextView()
+        view.delegate = context.coordinator
+        view.font = .preferredFont(forTextStyle: .body)
+        view.accessibilityIdentifier = "box"
+        return view
+    }
+    func updateUIView(_ view: PasteTextView, context: Context) {
+        context.coordinator.parent = self
+        if view.text != text { view.text = text }
+        view.onHardwareSubmit = ProcessInfo.processInfo.arguments.contains("-noKeyboardSend") ? nil : submit
+    }
+}
+
+struct Slots { var accessory: AnyView? }
+
+struct ChatView: View {
+    @State var session = ChatSession()
+    @State var text = ""
+    @State var keychain = ""
+
+    func submit() {
+        guard !text.isEmpty else { return }
+        let message = text
+        text = ""
+        session.send(message)
+    }
+
+    var body: some View {
+        let slots = Slots(accessory: AnyView(ChatGoalComposerAccessory(session: session, onRequest: { _ in })))
+        VStack(spacing: 8) {
+            ScrollView {
+                ForEach(Array(session.messages.enumerated()), id: \.offset) {
+                    Text($1).frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                }
+            }
+            Text(keychain).font(.caption)
+            slots.accessory
+            HStack {
+                Box(text: $text, submit: submit).frame(height: 40)
+                Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                    .accessibilityLabel("Send")
+            }
+            .padding(8)
+            .background(.quaternary, in: .rect(cornerRadius: 22))
+            .padding(.horizontal, 12)
+        }
+        .preferredColorScheme(.dark)
+        .task {
+            let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "test", kSecAttrAccount: "test",
+                                         kSecAttrAccessGroup: "OTHERTEAM.other.app"]
+            SecItemDelete(item as CFDictionary)
+            var new = item
+            new[kSecValueData] = Data("saved".utf8)
+            let added = SecItemAdd(new as CFDictionary, nil)
+            var query = item
+            query[kSecReturnData] = true
+            var result: CFTypeRef?
+            let read = SecItemCopyMatching(query as CFDictionary, &result)
+            keychain = "keychain \(added) \(read) \((result as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "-")"
+            await session.post("/api/report", keychain)
+            let folder = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.other.app")
+            await session.post("/api/report", "folder \(folder == nil ? "missing" : "ok")")
+        }
+    }
+}
+
+@main struct HostApp: App {
+    var body: some Scene { WindowGroup { ChatView() } }
+}
