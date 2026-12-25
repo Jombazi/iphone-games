@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 APP, SHOTS = sys.argv[1], Path(sys.argv[2])
 SHOTS.mkdir(parents=True, exist_ok=True)
 SETS = [["Yes, go ahead", "No, leave it", "What would change if you did that, and can it be undone later?"],
-        ["Now test it", "نعم، تابع من فضلك", "Stop"], ["Third best", "Third two", "Third three"]]
+        ["Now test it", "نعم، تابع من فضلك", "Can I switch from Individual to Organization later?"], ["Third best", "Third two", "Third three"]]
 HTTP, HTTPS = 8765, 8766
 state = {}
 

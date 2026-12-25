@@ -13,7 +13,7 @@ private struct ServerState: Decodable {
 @MainActor final class UITests: XCTestCase {
     private let app = XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.host")
     private let first = ["Yes, go ahead", "No, leave it", "What would change if you did that, and can it be undone later?"]
-    private let second = ["Now test it", "نعم، تابع من فضلك", "Stop"]
+    private let second = ["Now test it", "نعم، تابع من فضلك", "Can I switch from Individual to Organization later?"]
 
     private func get(_ path: String) throws -> Data {
         try Data(contentsOf: URL(string: "http://127.0.0.1:8765/test/" + path)!)
@@ -70,6 +70,9 @@ private struct ServerState: Decodable {
         try wait("new replies follow the next answer") { shows(second) }
         Thread.sleep(forTimeInterval: 0.5)
         shot("2-next")
+        let wrapped = app.buttons[second[2]].frame
+        XCTAssertGreaterThan(wrapped.height, 44, "this reply should need two lines")
+        XCTAssertLessThan(wrapped.width, 280, "a wrapped reply should be no wider than its longest line")
         XCTAssertEqual(try server().sent, [first[0]])
         XCTAssertFalse(try server().dismissed.isEmpty)
         XCTAssertEqual(boxText, "")

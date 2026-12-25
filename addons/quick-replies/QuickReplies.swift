@@ -334,18 +334,16 @@ private struct RepliesRow: View {
     }
 }
 
-/// As wide as its text, up to a limit; longer text continues on the next line.
+/// Exactly as wide as its longest line. Text longer than the limit continues on the next line.
 private struct CappedWidth: Layout {
     let limit: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let text = subviews.first else { return .zero }
-        let width = min(text.sizeThatFits(.unspecified).width.rounded(.up), limit)
-        return CGSize(width: width, height: text.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+        subviews.first?.sizeThatFits(ProposedViewSize(width: limit, height: nil)) ?? .zero
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: limit, height: nil))
     }
 }
 
