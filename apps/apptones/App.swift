@@ -457,7 +457,7 @@ struct AppTonesApp: App {
 }
 
 enum Links {
-    static let run = URL(string: "shortcuts://run-shortcut?name=App%20Tones")!
+    static let run = URL(string: "shortcuts://x-callback-url/run-shortcut?name=App%20Tones&x-success=apptones%3A%2F%2Frefresh")!
     static let edit = URL(string: "shortcuts://open-shortcut?name=App%20Tones")!
     static func settings(_ bundle: String) -> URL {
         var c = URLComponents(string: "shortcuts://run-shortcut")!
