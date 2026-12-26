@@ -122,11 +122,19 @@
       "localizedDescription": "Pick a sound for each app.",
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/apptones/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "category": "utilities",
-      "version": "10.0",
-      "versionDate": "2026-12-25",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/apptones-10/apptones-v10.0.ipa",
-      "size": 186363,
+      "version": "11.0",
+      "versionDate": "2026-12-26",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/apptones-11/apptones-v11.0.ipa",
+      "size": 186431,
       "versions": [
+        {
+          "version": "11.0",
+          "buildVersion": "11",
+          "date": "2026-12-26",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/apptones-11/apptones-v11.0.ipa",
+          "size": 186431,
+          "minOSVersion": "16.0"
+        },
         {
           "version": "10.0",
           "buildVersion": "10",
