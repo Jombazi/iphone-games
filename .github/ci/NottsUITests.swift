@@ -124,7 +124,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         sleep(1)
         // Swiped away rather than Done, which also saves to the keychain and needs a signed app.
-        settings.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.typeText("!")
         XCTAssertEqual(editor.value as? String, "Travel notes!")
