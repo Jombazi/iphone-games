@@ -50,7 +50,9 @@ final class FakeServer: URLProtocol {
             return (201, ["ETag": "\"v\(version)\""], Data())
         case "DELETE": Self.files[path] = nil; return (204, [:], Data())
         case "MKCOL": return (405, [:], Data())
-        case "PROPFIND": return (207, [:], Data(listing(path).utf8))
+        case "PROPFIND":
+            guard path.isEmpty || Self.files.keys.contains(where: { $0.hasPrefix(path + "/") }) else { return (404, [:], Data()) }
+            return (207, [:], Data(listing(path).utf8))
         default: return (400, [:], Data())
         }
     }
@@ -127,6 +129,73 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(texts, ["from the computer", "one from the iPhone"])
         XCTAssertEqual(FakeServer.texts.values.sorted(), texts)
         XCTAssertEqual(FakeServer.texts["a.md"], "from the computer")
+    }
+
+    private func vault(_ folder: String, user: String = "test") -> VaultConfig {
+        VaultConfig(baseURL: URL(string: "https://example.invalid/vault" + folder)!, username: user)
+    }
+    /// Into a folder of the vault and back out: every edit reaches the server and shared notes stay the same notes.
+    func testNewAddressKeepsSharedNotesAndLosesNothing() async throws {
+        let (store, dir) = connected(["Work/a.md": "a", "Work/_attachments/p.png": "picture", "Other/b.md": "b", "Workshop/c.md": "c"])
+        try await store.sync(config: server, password: "test")
+        var notes = try await store.notes()
+        let a = try XCTUnwrap(notes.first { $0.path == "Work/a.md" }), b = try XCTUnwrap(notes.first { $0.path == "Other/b.md" })
+        try await store.saveEditedText(id: a.id, text: "a edited")
+        try await store.saveEditedText(id: b.id, text: "b edited")
+        let same = try await store.follow(server, password: "test")
+        XCTAssertNil(same)
+
+        let move = try await store.follow(vault("/Work"), password: "test")
+        XCTAssertNotNil(move)
+        try await store.sync(config: vault("/Work"), password: "test")
+        let expected = ["Work/a.md": "a edited", "Work/_attachments/p.png": "picture", "Other/b.md": "b edited", "Workshop/c.md": "c"]
+        XCTAssertEqual(FakeServer.texts, expected)
+        XCTAssertEqual(FakeServer.uploads, 2)
+        notes = try await VaultStore(directory: dir).notes()
+        XCTAssertEqual(notes, [VaultNote(id: a.id, path: "a.md", text: "a edited")])
+        let picture = try await store.attachment("_attachments/p.png")
+        XCTAssertEqual(picture, Data("picture".utf8))
+
+        _ = try await store.follow(server, password: "test")
+        try await store.sync(config: server, password: "test")
+        notes = try await store.notes()
+        XCTAssertEqual(notes.first { $0.id == a.id }?.path, "Work/a.md")
+        XCTAssertEqual(Set(notes.map(\.path)), ["Work/a.md", "Other/b.md", "Workshop/c.md"])
+        XCTAssertEqual(FakeServer.texts, expected)
+        XCTAssertEqual(FakeServer.uploads, 2)
+    }
+    func testWrongAddressOrUnsentEditsChangeNothing() async throws {
+        let (store, _) = connected(["Work/a.md": "a", "b.md": "b"])
+        try await store.sync(config: server, password: "test")
+        let before = try await store.notes()
+        do { _ = try await store.follow(vault("/Wrok"), password: "test"); XCTFail("missing folder accepted") }
+        catch VaultError.http(404) { }
+        let after = try await store.notes()
+        XCTAssertEqual(after, before)
+        // Another user's vault: the edit can't be uploaded with this password, so the switch waits.
+        let b = try XCTUnwrap(before.first { $0.path == "b.md" })
+        try await store.saveEditedText(id: b.id, text: "b edited")
+        do { _ = try await store.follow(vault("/", user: "other"), password: "test"); XCTFail("unsent edit dropped") }
+        catch VaultError.unsent { }
+        try await store.sync(config: server, password: "test")
+        XCTAssertEqual(FakeServer.texts, ["Work/a.md": "a", "b.md": "b edited"])
+        _ = try await store.follow(vault("/", user: "other"), password: "test")
+        let cleared = try await store.notes()
+        XCTAssertEqual(cleared, [])
+        XCTAssertEqual(FakeServer.texts, ["Work/a.md": "a", "b.md": "b edited"])
+    }
+    func testFoldersFollowTheAddress() {
+        let inside = VaultMove(from: vault(""), to: vault("/Work/")), outside = VaultMove(from: vault("/Work"), to: vault("/"))
+        XCTAssertEqual(inside.folder("Work"), "")
+        XCTAssertEqual(inside.folder("Work/Trips"), "Trips")
+        XCTAssertNil(inside.folder("Workshop"))
+        XCTAssertNil(inside.folder(""))
+        XCTAssertNil(inside.file("Work"))
+        XCTAssertEqual(outside.folder(""), "Work")
+        XCTAssertEqual(outside.file("a.md"), "Work/a.md")
+        XCTAssertEqual(VaultMove(from: vault(""), to: vault("/")).file("a.md"), "a.md")
+        XCTAssertNil(VaultMove(from: vault("/Work"), to: vault("/Other")).file("a.md"))
+        XCTAssertFalse(VaultMove(from: vault(""), to: vault("", user: "other")).sameServer)
     }
 
     func testCaptureTitleSurvivesReopenAndAvoidsRemoteCollision() async throws {

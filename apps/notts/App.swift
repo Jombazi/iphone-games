@@ -238,6 +238,14 @@ import Security
             persistFavorites(); bookmarkImported = true; UserDefaults.standard.set(true, forKey: "bookmarksImported")
         } catch { self.error = error.localizedDescription }
     }
+    /// The vault address changed: new notes keep going to the same folder, and a note out of reach is closed.
+    private func moved(_ move: VaultMove) async {
+        let folder = move.folder(newFolder) ?? ""
+        UserDefaults.standard.set(move.folder(Self.defaultFolder) ?? "", forKey: "newNoteFolder")
+        newFolder = folder
+        await reload()
+        if let selected, !notes.contains(where: { $0.id == selected }) { newNote() }
+    }
     func sync(asked: Bool = false) async {
         guard let config, !password.isEmpty, !demo else {
             if asked { error = "Enter the vault password first." }
@@ -254,6 +262,7 @@ import Security
             let excluded = Set(editingID.map { [$0] } ?? [])
             do {
                 let cellular = UserDefaults.standard.object(forKey: "syncCellular") as? Bool ?? true
+                if let move = try await store.follow(config, password: password, cellular: cellular) { await moved(move) }
                 try await store.sync(config: config, password: password, excludingCaptureIDs: excluded, cellular: cellular)
                 lastSync = Date(); UserDefaults.standard.set(lastSync, forKey: "lastSync")
                 syncProblem = nil

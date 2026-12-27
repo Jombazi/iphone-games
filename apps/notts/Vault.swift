@@ -30,7 +30,7 @@ struct VaultNote: Codable, Identifiable, Equatable {
 }
 
 enum VaultError: Error {
-    case invalidPath, duplicatePath, invalidOrigin, invalidResponse, missingETag, conflict, busy, unboundCache, differentVault
+    case invalidPath, duplicatePath, invalidOrigin, invalidResponse, missingETag, conflict, busy, unboundCache, differentVault, unsent
     case http(Int)
 }
 
@@ -44,10 +44,34 @@ extension VaultError: LocalizedError {
         case .conflict: return "The note also changed on the server."
         case .busy: return "A sync is already running."
         case .unboundCache, .differentVault: return "The notes on this iPhone belong to a different vault."
+        case .unsent: return "Some changes are not on the old vault yet. Enter its address again and sync first."
         case .http(401), .http(403): return "The server refused the username or password."
         case .http(let status): return "The server answered with error \(status)."
         }
     }
+}
+
+/// Where the files of one vault address are under another, when one folder lies inside the other.
+struct VaultMove {
+    let sameServer: Bool
+    private let left: [String]?, added: [String]
+
+    init(from old: VaultConfig, to new: VaultConfig) {
+        func server(_ url: URL) -> [String?] { [url.scheme?.lowercased(), url.host?.lowercased(), String(url.port ?? 443)] }
+        func folders(_ url: URL) -> [String] { url.path.split(separator: "/").map(String.init) }
+        let a = folders(old.baseURL), b = folders(new.baseURL)
+        sameServer = server(old.baseURL) == server(new.baseURL) && old.username == new.username
+        if sameServer, b.starts(with: a) { left = Array(b.dropFirst(a.count)); added = [] }
+        else if sameServer, a.starts(with: b) { left = []; added = Array(a.dropFirst(b.count)) }
+        else { left = nil; added = [] }
+    }
+    /// Nil for a folder the new address doesn't reach.
+    func folder(_ path: String) -> String? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard let left, parts.starts(with: left) else { return nil }
+        return (added + parts.dropFirst(left.count)).joined(separator: "/")
+    }
+    func file(_ path: String) -> String? { folder(path).flatMap { $0.isEmpty ? nil : $0 } }
 }
 
 /// Which stored file a link in a note means.
@@ -352,6 +376,48 @@ actor VaultStore {
             state.attachments.append(AttachmentRecord(path: path, blob: try writeBlob(data), etag: nil, dirty: true))
             try persist(state)
         }
+    }
+
+    /// Follows a changed vault address. Nil when it is still the same one. Nothing is removed from a server.
+    /// Files both addresses reach stay as they are. The others leave this iPhone, but only once the old address has them.
+    func follow(_ config: VaultConfig, password: String, cellular: Bool = true) async throws -> VaultMove? {
+        guard let old = try load().vault, old != config else { return nil }
+        let move = VaultMove(from: old, to: config)
+        // A mistyped address or password fails here, before anything changes.
+        _ = try await DAVClient(config: config, password: password, cellular: cellular).list()
+        if try hasUnsent(move) {
+            // The password belongs to the new address, so it goes to no other server or user.
+            guard move.sameServer else { throw VaultError.unsent }
+            try await sync(config: old, password: password, cellular: cellular)
+            guard try !hasUnsent(move) else { throw VaultError.unsent }
+        }
+        // No waiting from the check to the end, so no edit can come in between.
+        var state = try load()
+        let blobs = state.attachments.filter { move.file($0.path) == nil }.map(\.blob)
+        state.notes = state.notes.compactMap { record in
+            guard let path = move.file(record.note.path) else { return nil }
+            var record = record; record.note.path = path; return record
+        }
+        state.attachments = state.attachments.compactMap { record in
+            guard let path = move.file(record.path) else { return nil }
+            var record = record; record.path = path; return record
+        }
+        state.deletions = state.deletions.compactMap { deletion in
+            move.file(deletion.path).map { Deletion(path: $0, etag: deletion.etag) }
+        }
+        state.folders = nil
+        state.vault = config
+        try persist(state)
+        for blob in blobs { try? FileManager.default.removeItem(at: blobURL(blob)) }
+        return move
+    }
+    /// Whether something the new address doesn't reach still has to be uploaded or deleted.
+    private func hasUnsent(_ move: VaultMove) throws -> Bool {
+        let state = try load()
+        return state.inFlightNote != nil
+            || state.notes.contains { $0.dirty && move.file($0.note.path) == nil }
+            || state.attachments.contains { $0.dirty && move.file($0.path) == nil }
+            || state.deletions.contains { move.file($0.path) == nil }
     }
 
     func sync(config: VaultConfig, password: String, excludingCaptureIDs: Set<UUID> = [], cellular: Bool = true) async throws {
