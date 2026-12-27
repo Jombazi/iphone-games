@@ -146,7 +146,7 @@ struct NottsEditor: UIViewRepresentable {
         typealias Cell = RichText.Cell
         static let pasteboardType = "com.jombazi.notts.markdown"
         private struct Change { let range: NSRange, text: String, marks: [String], block: RichText.CodeBlock? }
-        private enum Target { case box(Int), open(String) }
+        private enum Target { case box(Int), open(String), copy(NSRange) }
 
         var parent: NottsEditor
         weak var view: EditorView?
@@ -433,10 +433,11 @@ struct NottsEditor: UIViewRepresentable {
             replace(range, with: new, selection: NSRange(location: range.location + start, length: end - start))
         }
         /// The whole link around the selection, if there is one.
-        private func linkRange(_ selection: NSRange) -> (range: NSRange, mark: String)? {
+        private func linkRange(_ selection: NSRange) -> (range: NSRange, mark: String)? { markedRange(selection, RichText.isLink) }
+        private func markedRange(_ selection: NSRange, _ wanted: (String) -> Bool) -> (range: NSRange, mark: String)? {
             let line = lineRange(at: selection.location), cells = read(line)
             let at = min(selection.location - line.location, cells.count - 1)
-            guard at >= 0, let mark = cells[at].marks.last(where: RichText.isLink) else { return nil }
+            guard at >= 0, let mark = cells[at].marks.last(where: wanted) else { return nil }
             var from = at, to = at + 1
             while from > 0, cells[from - 1].marks.contains(mark) { from -= 1 }
             while to < cells.count, cells[to].marks.contains(mark) { to += 1 }
@@ -805,11 +806,12 @@ struct NottsEditor: UIViewRepresentable {
             }
             guard rect(index).insetBy(dx: -2, dy: -4).contains(point) else { return nil }
             if let raw = raw(at: index), RichText.kind(of: raw) == .embed { return .open(RichText.embed(raw).reference) }
-            // While typing, a tap in a link places the caret. While reading, it opens the link.
+            // While typing, a tap in a link or code places the caret. While reading, it opens the link or copies the code.
             guard !view.isFirstResponder else { return nil }
             if let found = linkRange(NSRange(location: index, length: 0)) {
                 return .open(found.mark == "<" ? storage.mutableString.substring(with: found.range) : RichText.address(found.mark))
             }
+            if let code = markedRange(NSRange(location: index, length: 0), RichText.isCode) { return .copy(code.range) }
             let text = storage.mutableString.substring(with: line), local = index - line.location
             let match = Self.webAddress.matches(in: text, range: NSRange(location: 0, length: line.length)).first { NSLocationInRange(local, $0.range) }
             return match.map { .open((text as NSString).substring(with: $0.range)) }
@@ -829,8 +831,26 @@ struct NottsEditor: UIViewRepresentable {
             case .open(let reference):
                 let isAddress = reference.contains("://") || reference.hasPrefix("mailto:") || reference.hasPrefix("tel:")
                 if isAddress, let url = URL(string: reference) { UIApplication.shared.open(url) } else { parent.onOpen(reference) }
+            case .copy(let range):
+                UIPasteboard.general.string = RichText.plain(read(range))
+                showCopied(above: rect(range.location))
             case nil: break
             }
+        }
+        private func showCopied(above place: CGRect) {
+            guard let view, let window = view.window else { return }
+            let label = UILabel(), place = view.convert(place, to: window)
+            label.text = "Copied"
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.textColor = Theme.foreground
+            label.textAlignment = .center
+            label.backgroundColor = Theme.border
+            label.layer.cornerRadius = 8
+            label.clipsToBounds = true
+            let size = CGSize(width: ceil(label.intrinsicContentSize.width) + 20, height: ceil(label.intrinsicContentSize.height) + 10)
+            label.frame = CGRect(origin: CGPoint(x: max(8, min(place.minX, window.bounds.width - size.width - 8)), y: place.minY - size.height - 4), size: size)
+            window.addSubview(label)
+            UIView.animate(withDuration: 0.3, delay: 1.2, options: []) { label.alpha = 0 } completion: { _ in label.removeFromSuperview() }
         }
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             target(at: gestureRecognizer.location(in: view)) != nil

@@ -306,6 +306,33 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(file.waitForNonExistence(timeout: 5))
         XCTAssertTrue(list.exists)
     }
+    /// While reading, a tap on inline code copies its words. While typing, the same tap only places the caret.
+    @MainActor func testTapOnInlineCodeCopiesIt() throws {
+        let (app, editor) = launch(typing: "Router\n`abc 12345`\nEnd")
+        let shown = "Router\nabc 12345\nEnd", copied = app.staticTexts["Copied"]
+        XCTAssertEqual(editor.value as? String, shown)
+        let bar = app.navigationBars.firstMatch.frame
+        let code = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: bar.maxY + 58))
+        code.tap()
+        XCTAssertFalse(copied.waitForExistence(timeout: 1))
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        app.buttons["library.open"].tap()
+        let library = app.navigationBars["Notes"]
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        sleep(1); library.buttons["Done"].tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5)); sleep(1)
+        code.tap()
+        XCTAssertTrue(copied.waitForExistence(timeout: 1))
+        shot("code-copied")
+        XCTAssertTrue(copied.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(editor.value as? String, shown)
+        // The clipboard holds the words without backticks.
+        tapBelowText(editor)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Paste"].firstMatch); sleep(1)
+        XCTAssertEqual(markdown(app, editor), "Router\n`abc 12345`\nEndabc 12345")
+    }
     /// Return after the title goes on in ordinary text, and joining the lines makes it title again.
     @MainActor func testTitleLineWhileTyping() throws {
         let (app, editor) = launch(typing: "Weekend")

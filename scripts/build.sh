@@ -118,7 +118,8 @@ if [[ -d "$app_dir/Assets.xcassets" ]]; then
 fi
 
 for build in "${builds[@]}"; do
-  version="$build.0"
+  # Optional "version" in app.json, e.g. 4.1. Without it, build 4 is version 4.0.
+  version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version", sys.argv[2] + ".0"))' "$app_dir/app.json" "$build")
   python3 - "$app/Info.plist" "$bundle_id" "$version" "$build" "$slug" "$app_dir/app.json" "$icon_plist" "$appex" "$widget_min" "$share_appex" "$app_group" <<'PY'
 import json
 import plistlib
