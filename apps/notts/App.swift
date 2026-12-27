@@ -358,7 +358,7 @@ struct AttachmentsScreen: View {
 }
 struct NoteStyle: Equatable {
     var size: CGFloat = 17
-    var ink = UIColor(red: 0.945, green: 0.949, blue: 0.965, alpha: 1)
+    var ink = UIColor.label
     var accent = UIColor(red: 1.0, green: 0.624, blue: 0.102, alpha: 1)
     var centered = false
 
@@ -481,7 +481,7 @@ struct NoteField: UIViewRepresentable {
         view.onPasteImage = onPasteImage
         view.backgroundColor = .clear
         view.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
-        view.keyboardAppearance = .dark
+        view.keyboardAppearance = .default
         view.autocapitalizationType = .sentences
         view.alwaysBounceVertical = false
         view.delegate = context.coordinator
