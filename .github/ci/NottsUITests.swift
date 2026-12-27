@@ -36,6 +36,37 @@ final class NottsUITests: XCTestCase {
         redo.tap()
         XCTAssertEqual(editor.value as? String, "Hello")
     }
+    /// The recording's sequence: slow swipe with the keyboard open, swipe back, short swipe that is abandoned, tap a note.
+    @MainActor func testPanelsFollowTheFinger() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests"]
+        app.launch()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("Travel notes")
+        func drag(_ from: CGFloat, _ to: CGFloat, _ speed: XCUIGestureVelocity) {
+            let y = 0.32
+            app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: y)).press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: y)), withVelocity: speed, thenHoldForDuration: 0)
+        }
+        let library = app.navigationBars["Notes"]
+        drag(0.2, 0.27, 60); sleep(1)
+        XCTAssertFalse(library.exists)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        drag(0.2, 0.85, 160)
+        XCTAssertTrue(library.waitForExistence(timeout: 3))
+        sleep(1); shot("library")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        drag(0.85, 0.2, 400); sleep(1)
+        XCTAssertFalse(library.exists)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(editor.value as? String, "Travel notes")
+        drag(0.2, 0.85, 1200)
+        XCTAssertTrue(library.waitForExistence(timeout: 3))
+        app.buttons["Travel notes"].firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(library.exists)
+    }
     /// Writes to the Mac's /tmp so CI can upload what the simulator actually drew.
     @MainActor private func shot(_ name: String) {
         let folder = URL(fileURLWithPath: "/tmp/notts-shots", isDirectory: true)
@@ -48,7 +79,10 @@ final class NottsUITests: XCTestCase {
         app.launch()
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
-        editor.typeText("# Plan for **today**\nPlain **bold** and *italic* and snake_case_name\n> A quote\n- First\n- Second\n1. One\n`code` ~~gone~~ ***both***\nEnd")
+        editor.typeText("# Plan for **today**\nPlain **bold** and *italic* and snake_case_name\n> A quote\n\n- First\nSecond\n\n1. One\nTwo\n\n`code` ~~gone~~ ***both***\nEnd")
+        let value = editor.value as? String ?? ""
+        XCTAssertTrue(value.contains("- First\n- Second\n"), value)
+        XCTAssertTrue(value.contains("1. One\n2. Two\n"), value)
         sleep(1); shot("formatting")
     }
 }

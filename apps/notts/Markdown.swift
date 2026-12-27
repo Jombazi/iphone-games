@@ -9,6 +9,13 @@ struct MarkdownEdit {
     let selection: NSRange
 }
 
+struct MarkdownSpan: Equatable {
+    enum Kind: Equatable { case heading(Int), bold, italic, boldItalic, strike, code, codeBlock, quote, list, link }
+    let kind: Kind
+    let range: NSRange      // the text that carries the style
+    let markers: [NSRange]  // the Markdown characters around it
+}
+
 /// All offsets are UTF-16, exactly like UITextView. No source normalization is performed.
 enum Markdown {
     static func clamp(_ range: NSRange, length: Int) -> NSRange {
@@ -35,12 +42,28 @@ enum Markdown {
         }
     }
 
-    private static func wrap(_ text: String, _ selection: NSRange, _ left: String, _ right: String) -> MarkdownEdit {
+    private static func wrap(_ text: String, _ original: NSRange, _ left: String, _ right: String) -> MarkdownEdit {
         let source = text as NSString
         let a = (left as NSString).length, b = (right as NSString).length
+        // Markdown markers do not work across lines or next to spaces.
+        if original.length > 0, source.substring(with: original).contains(where: \.isNewline) {
+            var output = text, end = NSMaxRange(original)
+            var pieces: [NSRange] = []
+            source.enumerateSubstrings(in: original, options: [.byLines]) { _, range, _, _ in
+                let piece = trimmed(range, in: source)
+                if piece.length > 0 { pieces.append(piece) }
+            }
+            for piece in pieces.reversed() {
+                output = (output as NSString).replacingCharacters(in: piece, with: left + source.substring(with: piece) + right)
+                end += a + b
+            }
+            return MarkdownEdit(text: output, selection: NSRange(location: original.location, length: end - original.location))
+        }
+        let selection = original.length > 0 ? trimmed(original, in: source) : original
         if selection.location >= a, NSMaxRange(selection) + b <= source.length,
            source.substring(with: NSRange(location: selection.location - a, length: a)) == left,
-           source.substring(with: NSRange(location: NSMaxRange(selection), length: b)) == right {
+           source.substring(with: NSRange(location: NSMaxRange(selection), length: b)) == right,
+           left != "*" || starsBefore(selection.location, in: source) != 2 {
             let span = NSRange(location: selection.location - a, length: a + selection.length + b)
             return MarkdownEdit(text: source.replacingCharacters(in: span, with: source.substring(with: selection)),
                                 selection: NSRange(location: span.location, length: selection.length))
@@ -48,6 +71,19 @@ enum Markdown {
         let replacement = left + source.substring(with: selection) + right
         return MarkdownEdit(text: source.replacingCharacters(in: selection, with: replacement),
                             selection: NSRange(location: selection.location + a, length: selection.length))
+    }
+    private static func trimmed(_ range: NSRange, in source: NSString) -> NSRange {
+        func blank(_ i: Int) -> Bool { [9, 10, 13, 32, 160].contains(source.character(at: i)) }
+        var start = range.location, end = NSMaxRange(range)
+        while start < end, blank(start) { start += 1 }
+        while end > start, blank(end - 1) { end -= 1 }
+        return NSRange(location: start, length: end - start)
+    }
+    /// Two stars mean bold, so removing one of them for "italic" would destroy the bold.
+    private static func starsBefore(_ offset: Int, in source: NSString) -> Int {
+        var count = 0
+        while offset - count > 0, source.character(at: offset - count - 1) == 42 { count += 1 }
+        return count
     }
 
     private static func lines(_ action: MarkdownAction, _ text: String, _ selection: NSRange) -> MarkdownEdit {
@@ -109,6 +145,59 @@ enum Markdown {
             mappedStart = map(mappedStart); mappedEnd = map(mappedEnd)
         }
         return MarkdownEdit(text: output, selection: NSRange(location: mappedStart, length: max(0, mappedEnd - mappedStart)))
+    }
+
+    static func spans(_ text: String) -> [MarkdownSpan] {
+        let full = NSRange(location: 0, length: (text as NSString).length)
+        var found: [MarkdownSpan] = [], code: [NSRange] = []
+        func each(_ pattern: String, _ body: (NSTextCheckingResult) -> Void) {
+            let regex = try! NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
+            for match in regex.matches(in: text, range: full)
+            where !code.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) { body(match) }
+        }
+        func inline(_ kind: MarkdownSpan.Kind, _ pattern: String) {
+            each(pattern) { found.append(.init(kind: kind, range: $0.range(at: 2), markers: [$0.range(at: 1), $0.range(at: 3)])) }
+        }
+        each("^(`{3,}|~{3,})[^\\n]*\\n(?:[\\s\\S]*?\\n)?\\1[ \\t]*$") { found.append(.init(kind: .codeBlock, range: $0.range, markers: [])) }
+        code = found.map(\.range)
+        inline(.code, "(?<![`\\\\])(`)([^`\\n]+)(`)(?!`)")
+        code = found.map(\.range)
+        each("^(#{1,6}[ \\t]+)([^\\r\\n]*)") { match in
+            let marker = match.range(at: 1)
+            let level = (text as NSString).substring(with: marker).filter { $0 == "#" }.count
+            found.append(.init(kind: .heading(level), range: match.range, markers: [marker]))
+        }
+        each("^[ \\t]*(>[> \\t]*)[^\\r\\n]*") { found.append(.init(kind: .quote, range: $0.range, markers: [$0.range(at: 1)])) }
+        each("^[ \\t]*(?:[-*+]|[0-9]+[.)])[ \\t]+") { found.append(.init(kind: .list, range: $0.range, markers: [])) }
+        inline(.boldItalic, "(?<![\\\\*])(\\*\\*\\*)(?=[^\\s*])([^\\n]+?)(?<=\\S)(\\*\\*\\*)(?!\\*)")
+        inline(.bold, "(?<![\\\\*])(\\*\\*)(?=[^\\s*])([^\\n]+?)(?<=\\S)(\\*\\*)(?!\\*)")
+        inline(.bold, "(?<![\\\\\\w])(__)(?=[^\\s_])([^\\n]+?)(?<=\\S)(__)(?!\\w)")
+        inline(.italic, "(?<![\\\\*])(\\*)(?=[^\\s*])([^*\\n]+?)(?<=\\S)(\\*)(?!\\*)")
+        inline(.italic, "(?<![\\\\\\w])(_)(?=[^\\s_])([^_\\n]+?)(?<=\\S)(_)(?!\\w)")
+        inline(.strike, "(?<!\\\\)(~~)(?=\\S)([^\\n]+?)(?<=\\S)(~~)")
+        inline(.link, "(?<!!)(\\[\\[)([^\\]\\n]+)(\\]\\])")
+        inline(.link, "(?<!!)(\\[)([^\\[\\]\\n]+)(\\]\\([^)\\n]+\\))")
+        return found
+    }
+
+    /// Return inside a list or quote: continue it, or end it when the item is empty.
+    static func continueList(_ text: String, at offset: Int) -> MarkdownEdit? {
+        let source = text as NSString
+        guard offset >= 0 && offset <= source.length else { return nil }
+        let line = source.lineRange(for: NSRange(location: offset, length: 0))
+        let regex = try! NSRegularExpression(pattern: "^([ \\t]*)(?:(?:([-*+>])|([0-9]+)([.)]))[ \\t]+(\\[[ xX]\\][ \\t]?)?|(\\[[ xX]\\][ \\t]?))")
+        guard let match = regex.firstMatch(in: text, options: .anchored, range: line), offset >= NSMaxRange(match.range) else { return nil }
+        func group(_ i: Int) -> String? { match.range(at: i).location == NSNotFound ? nil : source.substring(with: match.range(at: i)) }
+        let rest = NSRange(location: NSMaxRange(match.range), length: NSMaxRange(line) - NSMaxRange(match.range))
+        if source.substring(with: rest).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return MarkdownEdit(text: source.replacingCharacters(in: match.range, with: ""), selection: NSRange(location: line.location, length: 0))
+        }
+        var next = "\n" + (group(1) ?? "")
+        if let bullet = group(2) { next += bullet + " " }
+        else if let number = group(3), let value = Int(number) { next += "\(value + 1)" + (group(4) ?? ".") + " " }
+        if group(5) != nil || group(6) != nil { next += "[ ] " }
+        return MarkdownEdit(text: source.replacingCharacters(in: NSRange(location: offset, length: 0), with: next),
+                            selection: NSRange(location: offset + (next as NSString).length, length: 0))
     }
 
     /// Toggle only the marker character, retaining indentation, marker spelling and whitespace.

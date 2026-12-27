@@ -42,7 +42,6 @@ struct NottsEditor: UIViewRepresentable {
     @ObservedObject var session: NottsEditingSession
     let sourceMode: Bool
     let onPasteImage: (Data) -> Void
-    let onOpenLibrary: () -> Void
     let onAttach: (NottsAttachmentAction) -> Void
     let inlineImages: [String: UIImage]
 
@@ -83,9 +82,6 @@ struct NottsEditor: UIViewRepresentable {
         view.inputAccessoryView = context.coordinator.makeBar()
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.delegate = context.coordinator; tap.cancelsTouchesInView = false; view.addGestureRecognizer(tap)
-        let swipe = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.swiped(_:)))
-        swipe.direction = .right; swipe.delegate = context.coordinator; swipe.cancelsTouchesInView = false
-        view.addGestureRecognizer(swipe)
         return view
     }
     func updateUIView(_ view: EditorView, context: Context) {
@@ -127,7 +123,7 @@ struct NottsEditor: UIViewRepresentable {
         private var imageVersions: [String: ObjectIdentifier] = [:]
         private var rendering = false
         private var activeLine = NSNotFound
-        private let font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+        private let font = UIFont.systemFont(ofSize: 17)
         init(_ parent: NottsEditor) { self.parent = parent }
 
         func connectSession() {
@@ -193,11 +189,6 @@ struct NottsEditor: UIViewRepresentable {
             return toolbar
         }
         @objc func pasteTapped() { view?.paste(nil) }
-        @objc func swiped(_ recognizer: UISwipeGestureRecognizer) {
-            guard recognizer.state == .ended, let view else { return }
-            parent.session.selection = view.selectedRange
-            parent.onOpenLibrary()
-        }
         func textViewDidBeginEditing(_ textView: UITextView) { parent.focused = true }
         func textViewDidEndEditing(_ textView: UITextView) { parent.session.selection = textView.selectedRange; parent.focused = false }
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -219,8 +210,8 @@ struct NottsEditor: UIViewRepresentable {
                 parent.session.record(snapshot(textView)); replace(replacement); return false
             }
             if !parent.sourceMode, textView.markedTextRange == nil, value == "\n", range.length == 0,
-               let replacement = checklistReturn(textView.text, location: range.location) {
-                parent.session.record(snapshot(textView)); replace(replacement); return false
+               let edit = Markdown.continueList(textView.text, at: range.location) {
+                parent.session.record(snapshot(textView)); replace(.init(text: edit.text, selection: edit.selection)); return false
             }
             parent.session.record(snapshot(textView))
             return true
@@ -244,21 +235,6 @@ struct NottsEditor: UIViewRepresentable {
             guard range.location >= marker.location && range.location < NSMaxRange(marker) else { return nil }
             return .init(text: s.replacingCharacters(in: marker, with: ""), selection: NSRange(location: marker.location, length: 0))
         }
-        private func checklistReturn(_ text: String, location: Int) -> NottsEditingSession.Snapshot? {
-            let s = text as NSString
-            let line = s.lineRange(for: NSRange(location: location, length: 0))
-            let part = s.substring(with: line)
-            let re = try! NSRegularExpression(pattern: "^[ \\t]*(?:[-*+] +)?\\[[ xX]\\] ?")
-            guard let match = re.firstMatch(in: part, range: NSRange(location: 0, length: (part as NSString).length)), location >= line.location + match.range.length else { return nil }
-            let rest = (part as NSString).substring(from: match.range.length).trimmingCharacters(in: .whitespacesAndNewlines)
-            if rest.isEmpty {
-                let marker = NSRange(location: line.location, length: match.range.length)
-                return .init(text: s.replacingCharacters(in: marker, with: ""), selection: NSRange(location: line.location, length: 0))
-            }
-            let insertion = "\n- [ ] "
-            return .init(text: s.replacingCharacters(in: NSRange(location: location, length: 0), with: insertion), selection: NSRange(location: location + (insertion as NSString).length, length: 0))
-        }
-
         func imagesChanged(_ images: [String: UIImage]) -> Bool {
             images.mapValues { ObjectIdentifier($0) } != imageVersions
         }
@@ -282,48 +258,53 @@ struct NottsEditor: UIViewRepresentable {
                 return regex.matches(in: text, range: full)
             }
             if !parent.sourceMode {
-                for match in matches("^(#{1,6})[ \\t]+[^\\r\\n]*") {
-                    let level = match.range(at: 1).length
-                    let size = max(18, 27 - CGFloat(level - 1) * 1.7)
-                    result.addAttribute(.font, value: UIFont.systemFont(ofSize: size, weight: .bold), range: match.range)
-                }
-                for match in matches("\\*\\*([^*\\n]+)\\*\\*") {
-                    result.addAttribute(.font, value: UIFont.boldSystemFont(ofSize: font.pointSize), range: match.range(at: 1))
-                }
-                for match in matches("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)|_([^_\\n]+)_") {
-                    let range = match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1)
-                    result.addAttribute(.font, value: UIFont.italicSystemFont(ofSize: font.pointSize), range: range)
-                }
-                for match in matches("~~([^~\\n]+)~~") {
-                    result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: match.range(at: 1))
-                }
-                for match in matches("`([^`\\n]+)`") {
-                    result.addAttribute(.font, value: UIFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular), range: match.range(at: 1))
-                    result.addAttribute(.backgroundColor, value: UIColor.secondarySystemBackground, range: match.range(at: 1))
-                }
-                for match in matches("!?\\[\\[([^\\]\\n]+)\\]\\]|!?\\[([^\\]\\n]+)\\]\\(([^)\\n]+)\\)") {
-                    result.addAttribute(.foregroundColor, value: UIColor.link, range: match.range)
-                }
                 func conceal(_ range: NSRange) {
-                    guard range.length > 0 else { return }
                     let line = source.lineRange(for: range)
                     guard line.location != activeLine,
-                          saved.length == 0 || NSIntersectionRange(line, saved).length == 0 else { return }
-                    result.addAttribute(.foregroundColor, value: UIColor.clear, range: range)
-                    result.addAttribute(.font, value: UIFont.systemFont(ofSize: 1), range: range)
+                          saved.length == 0 || NSIntersectionRange(line, saved).length == 0 else {
+                        result.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: range); return
+                    }
+                    result.addAttributes([.foregroundColor: UIColor.clear, .font: UIFont.systemFont(ofSize: 0.01)], range: range)
                 }
-                for match in matches("^(#{1,6}[ \\t]+)") { conceal(match.range(at: 1)) }
-                for pattern in ["(\\*\\*)([^*\\n]+)(\\*\\*)", "(?<!\\*)(\\*)([^*\\n]+)(\\*)(?!\\*)", "(_)([^_\\n]+)(_)", "(~~)([^~\\n]+)(~~)", "(`)([^`\\n]+)(`)"] {
-                    for match in matches(pattern) { conceal(match.range(at: 1)); conceal(match.range(at: 3)) }
+                // Adds to the font already there, so bold inside a heading keeps the heading's size.
+                func add(_ traits: UIFontDescriptor.SymbolicTraits, _ range: NSRange) {
+                    result.enumerateAttribute(.font, in: range) { value, part, _ in
+                        let old = value as? UIFont ?? font
+                        guard let descriptor = old.fontDescriptor.withSymbolicTraits(old.fontDescriptor.symbolicTraits.union(traits)) else { return }
+                        result.addAttribute(.font, value: UIFont(descriptor: descriptor, size: old.pointSize), range: part)
+                    }
                 }
-                for match in matches("(?<!!)\\[\\[([^\\]\\n]+)\\]\\]") {
-                    conceal(NSRange(location: match.range.location, length: 2))
-                    conceal(NSRange(location: NSMaxRange(match.range) - 2, length: 2))
+                func indent(_ range: NSRange, by marker: NSRange) {
+                    let style = NSMutableParagraphStyle(); style.setParagraphStyle(paragraph)
+                    style.headIndent = (source.substring(with: marker) as NSString).size(withAttributes: [.font: font]).width
+                    result.addAttribute(.paragraphStyle, value: style, range: source.lineRange(for: range))
                 }
-                for match in matches("(?<!!)\\[([^\\]\\n]+)\\]\\(([^)\\n]+)\\)") {
-                    conceal(NSRange(location: match.range.location, length: 1))
-                    let start = NSMaxRange(match.range(at: 1))
-                    conceal(NSRange(location: start, length: NSMaxRange(match.range) - start))
+                let spans = Markdown.spans(text)
+                for case let (span, .heading(level)) in spans.map({ ($0, $0.kind) }) {
+                    result.addAttribute(.font, value: UIFont.systemFont(ofSize: max(18, 28 - CGFloat(level - 1) * 2.5), weight: .bold), range: span.range)
+                }
+                for span in spans {
+                    switch span.kind {
+                    case .heading: break
+                    case .bold: add(.traitBold, span.range)
+                    case .italic: add(.traitItalic, span.range)
+                    case .boldItalic: add([.traitBold, .traitItalic], span.range)
+                    case .strike: result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: span.range)
+                    case .code, .codeBlock:
+                        result.addAttributes([.font: UIFont.monospacedSystemFont(ofSize: 15.5, weight: .regular),
+                                              .backgroundColor: UIColor.secondarySystemBackground], range: span.range)
+                    case .quote:
+                        result.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: span.range)
+                        indent(span.range, by: span.markers[0])
+                    case .list:
+                        result.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: span.range)
+                        indent(span.range, by: span.range)
+                    case .link: result.addAttribute(.foregroundColor, value: UIColor.link, range: span.range)
+                    }
+                }
+                for span in spans {
+                    if span.kind == .quote { continue }
+                    span.markers.forEach { conceal($0) }
                 }
                 for match in matches("^[ \\t]*(?:[-*+] +)?\\[([ xX])\\] ?") {
                     let checked = source.substring(with: match.range(at: 1)) != " "
@@ -353,7 +334,11 @@ struct NottsEditor: UIViewRepresentable {
                     }
                 }
             }
-            textView.textStorage.setAttributedString(result)
+            // Restyle in place. Replacing the characters on every key press breaks autocorrect and dictation.
+            let storage = textView.textStorage
+            storage.beginEditing()
+            result.enumerateAttributes(in: full) { attributes, range, _ in storage.setAttributes(attributes, range: range) }
+            storage.endEditing()
             textView.selectedRange = saved
             textView.typingAttributes = [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph]
             layoutOverlays()
@@ -387,7 +372,6 @@ struct NottsEditor: UIViewRepresentable {
         }
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let view else { return false }
-            if gestureRecognizer is UISwipeGestureRecognizer { return true }
             return boxes.contains { $0.image.frame.insetBy(dx: -12, dy: -10).contains(gestureRecognizer.location(in: view)) }
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }

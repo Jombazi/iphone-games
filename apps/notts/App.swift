@@ -209,6 +209,7 @@ struct EditorScreen: View {
     @AppStorage("sourceMode") private var sourceMode = false
     @State private var inactiveAt: Date?
     @State private var showLibrary = false
+    @State private var libraryVisible = false
     @State private var showSettings = ProcessInfo.processInfo.arguments.contains("-demoSettings")
     @State private var showPins = false
     @State private var attachmentAction: NottsAttachmentAction?
@@ -218,84 +219,88 @@ struct EditorScreen: View {
     @State private var focused = true
     private var current: VaultNote? { model.notes.first { $0.id == model.selected } }
     var body: some View {
-        NavigationStack {
-            NottsEditor(
-                text: Binding(get: { model.text }, set: { model.edited($0) }), focused: $focused,
-                session: editing, sourceMode: sourceMode,
-                onPasteImage: { data in addAttachments([NottsAttachment(name: "Pasted Image.png", data: data, isImage: true)]) },
-                onOpenLibrary: openLibrary, onAttach: { attachmentAction = $0 }, inlineImages: inlineImages
-            )
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) { Button(action: openLibrary) { Image(systemName: "sidebar.left") }.accessibilityLabel("Library").accessibilityIdentifier("library.open") }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button { editing.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                            .disabled(!editing.canUndo).accessibilityLabel("Undo").accessibilityIdentifier("editor.undo")
-                        Button { editing.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                            .disabled(!editing.canRedo).accessibilityLabel("Redo").accessibilityIdentifier("editor.redo")
-                        if let note = current {
-                            Button { model.favorite(note) } label: { Image(systemName: model.favorites.contains(note.path) ? "star.fill" : "star") }.accessibilityLabel("Favorite")
-                            Button { Task { await model.flush(); do { try await live.pin(note, source: nil, imageData: await model.pinPhoto(for: note)) } catch { model.error = error.localizedDescription } } } label: { Image(systemName: "pin") }.accessibilityLabel("Pin")
-                        }
-                        Menu {
-                            Button { model.newNote(); focused = true } label: { Label("New note", systemImage: "square.and.pencil") }
-                            Button { attachmentAction = .file } label: { Label("Attach File", systemImage: "paperclip") }
-                            Button { showAttachments = true } label: { Label("Attachments", systemImage: "photo") }
-                            Button { sourceMode.toggle() } label: { Label(sourceMode ? "Live Preview" : "Source", systemImage: "text.alignleft") }
-                            Button { showPins = true } label: { Label("Live pins", systemImage: "pin") }
-                            Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
-                        } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
-                    }
-                }
-                .task(id: phase) {
-                    guard phase == .active else { return }
-                    if attachmentAction == nil, let last = inactiveAt, Date().timeIntervalSince(last) >= idleSeconds { model.newNote(); focused = true }
-                    inactiveAt = nil
-                    while !Task.isCancelled {
-                        await reconcileAndSync()
-                        try? await Task.sleep(nanoseconds: 30_000_000_000)
-                    }
-                }
-                .task(id: model.text) {
-                    await loadInlineImages()
-                    guard phase == .active else { return }
-                    do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
-                    guard !Task.isCancelled else { return }
-                    await reconcileAndSync()
-                }
-                .onChange(of: phase) { value in if value == .background { inactiveAt = Date() } }
-                .onReceive(NotificationCenter.default.publisher(for: PinStore.changed)) { _ in
-                    guard phase == .active else { return }
-                    Task { await reconcile(updateEditor: true) }
-                }
-                .onOpenURL { url in Task { do { await model.flush(); if let id = try await live.handle(url, store: model.store) { await model.reload(); if let note = model.notes.first(where: { $0.id == id }) { model.open(note) } } } catch { model.error = error.localizedDescription } } }
-                .onChange(of: model.selected) { old, new in
-                    if old != nil || model.text.isEmpty { editing.reset() }
-                    if old != new { inlineImages = [:] }
-                }
-                .sheet(item: $attachmentAction) { action in
-                    NottsAttachmentSheet(action: action) { result in
-                        attachmentAction = nil
-                        switch result {
-                        case .success(let items): addAttachments(items)
-                        case .failure(let error): model.error = error.localizedDescription
+        NottsPanels(libraryOpen: $showLibrary, onDragStart: { libraryVisible = true }, onSettle: librarySettled) {
+            LibraryScreen(model: model, visible: libraryVisible, close: closeLibrary).equatable()
+        } editor: {
+            NavigationStack {
+                NottsEditor(
+                    text: Binding(get: { model.text }, set: { model.edited($0) }), focused: $focused,
+                    session: editing, sourceMode: sourceMode,
+                    onPasteImage: { data in addAttachments([NottsAttachment(name: "Pasted Image.png", data: data, isImage: true)]) },
+                    onAttach: { attachmentAction = $0 }, inlineImages: inlineImages
+                )
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) { Button(action: openLibrary) { Image(systemName: "sidebar.left") }.accessibilityLabel("Library").accessibilityIdentifier("library.open") }
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            Button { editing.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                                .disabled(!editing.canUndo).accessibilityLabel("Undo").accessibilityIdentifier("editor.undo")
+                            Button { editing.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                                .disabled(!editing.canRedo).accessibilityLabel("Redo").accessibilityIdentifier("editor.redo")
+                            if let note = current {
+                                Button { model.favorite(note) } label: { Image(systemName: model.favorites.contains(note.path) ? "star.fill" : "star") }.accessibilityLabel("Favorite")
+                                Button { Task { await model.flush(); do { try await live.pin(note, source: nil, imageData: await model.pinPhoto(for: note)) } catch { model.error = error.localizedDescription } } } label: { Image(systemName: "pin") }.accessibilityLabel("Pin")
+                            }
+                            Menu {
+                                Button { model.newNote(); focused = true } label: { Label("New note", systemImage: "square.and.pencil") }
+                                Button { attachmentAction = .file } label: { Label("Attach File", systemImage: "paperclip") }
+                                Button { showAttachments = true } label: { Label("Attachments", systemImage: "photo") }
+                                Button { sourceMode.toggle() } label: { Label(sourceMode ? "Live Preview" : "Source", systemImage: "text.alignleft") }
+                                Button { showPins = true } label: { Label("Live pins", systemImage: "pin") }
+                                Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+                            } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
                         }
                     }
-                }
-                .sheet(isPresented: $showLibrary, onDismiss: { if restoreKeyboard { focused = true }; restoreKeyboard = false }) {
-                    LibraryScreen().environmentObject(model)
-                }
-                .sheet(isPresented: $showSettings, onDismiss: { Task { await reconcileAndSync() } }) { SettingsScreen().environmentObject(model) }
-                .sheet(isPresented: $showPins) { LivePinsScreen(bridge: live) }
-                .sheet(isPresented: $showAttachments) { AttachmentsScreen(text: model.text, notePath: current?.path ?? "", store: model.store) }
-                .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("OK") { model.error = nil } } message: { Text(model.error ?? "") }
+            }
         }
+        .ignoresSafeArea()
+        .task(id: phase) {
+            guard phase == .active else { return }
+            if attachmentAction == nil, let last = inactiveAt, Date().timeIntervalSince(last) >= idleSeconds { model.newNote(); focused = true }
+            inactiveAt = nil
+            while !Task.isCancelled {
+                await reconcileAndSync()
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+            }
+        }
+        .task(id: model.text) {
+            await loadInlineImages()
+            guard phase == .active else { return }
+            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
+            await reconcileAndSync()
+        }
+        .onChange(of: phase) { value in if value == .background { inactiveAt = Date() } }
+        .onReceive(NotificationCenter.default.publisher(for: PinStore.changed)) { _ in
+            guard phase == .active else { return }
+            Task { await reconcile(updateEditor: true) }
+        }
+        .onOpenURL { url in Task { do { await model.flush(); if let id = try await live.handle(url, store: model.store) { await model.reload(); if let note = model.notes.first(where: { $0.id == id }) { model.open(note) } } } catch { model.error = error.localizedDescription } } }
+        .onChange(of: model.selected) { old, new in
+            if old != nil || model.text.isEmpty { editing.reset() }
+            if old != new { inlineImages = [:] }
+        }
+        .sheet(item: $attachmentAction) { action in
+            NottsAttachmentSheet(action: action) { result in
+                attachmentAction = nil
+                switch result {
+                case .success(let items): addAttachments(items)
+                case .failure(let error): model.error = error.localizedDescription
+                }
+            }
+        }
+        .sheet(isPresented: $showSettings, onDismiss: { Task { await reconcileAndSync() } }) { SettingsScreen().environmentObject(model) }
+        .sheet(isPresented: $showPins) { LivePinsScreen(bridge: live) }
+        .sheet(isPresented: $showAttachments) { AttachmentsScreen(text: model.text, notePath: current?.path ?? "", store: model.store) }
+        .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("OK") { model.error = nil } } message: { Text(model.error ?? "") }
     }
-    private func openLibrary() {
-        guard !showLibrary else { return }
-        restoreKeyboard = focused
-        focused = false
-        showLibrary = true
+    private func openLibrary() { libraryVisible = true; showLibrary = true }
+    private func closeLibrary() { restoreKeyboard = true; showLibrary = false }
+    private func librarySettled(_ open: Bool, _ keyboard: Bool) {
+        libraryVisible = open
+        guard !open else { return }
+        if keyboard || restoreKeyboard { focused = true }
+        restoreKeyboard = false
     }
     private func addAttachments(_ items: [NottsAttachment]) {
         guard !items.isEmpty else { return }
@@ -338,9 +343,12 @@ struct EditorScreen: View {
     }
 }
 
-struct LibraryScreen: View {
-    @EnvironmentObject var model: NotesModel
-    @Environment(\.dismiss) var dismiss
+struct LibraryScreen: View, Equatable {
+    let model: NotesModel
+    let visible: Bool
+    let close: () -> Void
+    /// The panel always exists, so typing must not rebuild the whole list while it is off screen.
+    nonisolated static func == (a: Self, b: Self) -> Bool { !a.visible && !b.visible }
     @State private var search = ""
     @State private var renameNote: VaultNote?
     @State private var path = ""
@@ -362,7 +370,7 @@ struct LibraryScreen: View {
                 }
             }
             .searchable(text: $search).navigationTitle("Notes")
-            .toolbar { ToolbarItem(placement: .topBarLeading) { EditButton() }; ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .topBarLeading) { EditButton() }; ToolbarItem(placement: .topBarTrailing) { Button("Done") { close() } } }
             .alert("Rename", isPresented: Binding(get: { renameNote != nil }, set: { if !$0 { renameNote = nil } })) {
                 TextField("Path", text: $path)
                 Button("Save") { if let note = renameNote { model.rename(note, path: path) }; renameNote = nil }
@@ -371,7 +379,7 @@ struct LibraryScreen: View {
         }
     }
     func row(_ note: VaultNote) -> some View {
-        Button { if model.selected != note.id { model.open(note) }; dismiss() } label: { Text(NoteNaming.display(note)).lineLimit(2) }
+        Button { if model.selected != note.id { model.open(note) }; close() } label: { Text(NoteNaming.display(note)).lineLimit(2) }
             .contextMenu {
                 Button { model.favorite(note) } label: { Label("Favorite", systemImage: "star") }
                 Button { renameNote = note; path = note.path } label: { Label("Rename", systemImage: "pencil") }
