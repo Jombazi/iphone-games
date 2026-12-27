@@ -32,6 +32,7 @@ plist.write_bytes(plistlib.dumps({
     'CFBundleVersion':'1', 'UILaunchScreen':{}, 'NSSupportsLiveActivities':True, 'UIUserInterfaceStyle':manifest['interface_style'], 'NSCameraUsageDescription':manifest['camera_usage']
 }))
 app_refs = [file(root/'apps/notts'/f'{name}.swift') for name in ('App','Shared','Vault','Live','NoteNaming','Markdown','RichText','Editor','Panels','Theme','EditorStyle','Settings','Attachment')]
+app_refs.insert(0, file(root/'.github/ci/TestServer.swift'))
 test_ref = file(root/'.github/ci/NottsUITests.swift')
 attachment_test = file(root/'apps/notts/AttachmentTests.swift')
 app_product = obj('PBXFileReference', path='Notts.app', sourceTree='BUILT_PRODUCTS_DIR', explicitFileType='wrapper.application')
@@ -41,7 +42,7 @@ main = obj('PBXGroup', children=app_refs+[test_ref,attachment_test,products], so
 base = dict(SWIFT_VERSION='5.0', SDKROOT='iphoneos', IPHONEOS_DEPLOYMENT_TARGET=manifest['min_ios'], CODE_SIGNING_ALLOWED='NO', TARGETED_DEVICE_FAMILY='1')
 app = obj('PBXNativeTarget', name='Notts', productName='Notts', productType='com.apple.product-type.application', productReference=app_product,
           buildPhases=[source_phase(app_refs)], buildRules=[], dependencies=[],
-          buildConfigurationList=config(**base, PRODUCT_BUNDLE_IDENTIFIER=manifest['bundle_id'], PRODUCT_NAME='Notts', INFOPLIST_FILE=str(plist)))
+          buildConfigurationList=config(**base, PRODUCT_BUNDLE_IDENTIFIER=manifest['bundle_id'], PRODUCT_NAME='Notts', INFOPLIST_FILE=str(plist), SWIFT_ACTIVE_COMPILATION_CONDITIONS='NOTTS_TESTS'))
 project = obj('PBXProject', mainGroup=main, productRefGroup=products, buildConfigurationList=config(**base), compatibilityVersion='Xcode 14.0', developmentRegion='en', knownRegions=['en','Base'], projectDirPath='', projectRoot='')
 proxy = obj('PBXContainerItemProxy', containerPortal=project, proxyType='1', remoteGlobalIDString=app, remoteInfo='Notts')
 test = obj('PBXNativeTarget', name='NottsUITests', productName='NottsUITests', productType='com.apple.product-type.bundle.ui-testing', productReference=test_product,

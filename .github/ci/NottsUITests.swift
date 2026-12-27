@@ -168,7 +168,7 @@ final class NottsUITests: XCTestCase {
             app.navigationBars[name].buttons.element(boundBy: 0).tap()
             XCTAssertTrue(settings.waitForExistence(timeout: 5), name)
         }
-        page("Vault", [app.textFields["Address"], app.switches["Use mobile data"], app.buttons["Sync now"]])
+        page("Vault", [app.textFields["Address"], app.switches["Pull down to sync"], app.switches["Use mobile data"], app.buttons["Sync now"]])
         page("Editor", [app.sliders["Text size"], app.switches["Pictures"], app.switches["Strike through completed items"], app.switches["Keep screen on"]])
         page("Typing", [app.switches["Auto-correction"], app.switches["Predictive text"], app.switches["Hide keyboard when scrolling"]])
         page("Keyboard bar", [app.buttons["Add Italic"], app.buttons["Add Hide keyboard"]])
@@ -390,6 +390,98 @@ final class NottsUITests: XCTestCase {
         let text = markdown(app, editor)
         XCTAssertTrue(text.hasPrefix("Commands\n```sh\nls -la\ncd /opt\n```\nUse `git pull` then `git push`\n"), text)
         XCTAssertTrue(text.hasSuffix("\nEndls -la\ncd /optgit push"), text)
+    }
+    /// Starts the app on a server that is a folder on the Mac. Its interval is 15 minutes, so only the app's own triggers sync in time.
+    @MainActor private func launchOnServer(_ files: [String: String], pull: Bool = true) throws -> (XCUIApplication, URL) {
+        let server = URL(fileURLWithPath: "/tmp/notts-server-" + UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: server) }
+        try FileManager.default.createDirectory(at: server, withIntermediateDirectories: true)
+        for (path, text) in files {
+            let file = server.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests"]
+        app.launchEnvironment = ["NOTTS_SERVER": server.path, "NOTTS_PULL": pull ? "YES" : "NO"]
+        app.launch()
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 8))
+        return (app, server)
+    }
+    private func files(_ server: URL) -> [String: String] {
+        var found: [String: String] = [:]
+        for case let path as String in FileManager.default.enumerator(atPath: server.path) ?? FileManager.DirectoryEnumerator() {
+            if let data = try? Data(contentsOf: server.appendingPathComponent(path)) { found[path] = String(decoding: data, as: UTF8.self) }
+        }
+        return found
+    }
+    private func waitForFiles(_ server: URL, _ wanted: [String: String], line: UInt = #line) {
+        let end = Date().addingTimeInterval(20)
+        while files(server) != wanted, Date() < end { usleep(200_000) }
+        XCTAssertEqual(files(server), wanted, line: line)
+    }
+    @MainActor private func pullDown(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.85)))
+    }
+    /// Deleting, moving and renaming reach the server without waiting for the interval, and pulling down fetches.
+    @MainActor func testChangesInTheListSync() throws {
+        let (app, server) = try launchOnServer(["Milk.md": "Milk", "Old.md": "Old", "Work/Budget.md": "Budget"])
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Old").waitForExistence(timeout: 15))
+        try Data("Fresh".utf8).write(to: server.appendingPathComponent("Fresh.md"))
+        XCTAssertFalse(row(app, "Fresh").waitForExistence(timeout: 5))
+        pullDown(app)
+        XCTAssertTrue(row(app, "Fresh").waitForExistence(timeout: 15))
+        sleep(1); shot("pulled")
+        func pick(_ note: String, _ action: String) {
+            row(app, note).press(forDuration: 1.2)
+            XCTAssertTrue(app.buttons[action].firstMatch.waitForExistence(timeout: 5))
+            sleep(1); touch(app.buttons[action].firstMatch)
+        }
+        pick("Old", "Delete")
+        XCTAssertTrue(app.alerts["Delete note?"].waitForExistence(timeout: 5))
+        app.alerts["Delete note?"].buttons["Delete"].tap()
+        waitForFiles(server, ["Milk.md": "Milk", "Fresh.md": "Fresh", "Work/Budget.md": "Budget"])
+        pick("Milk", "Move")
+        XCTAssertTrue(app.buttons["folder.Work"].waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["folder.Work"])
+        waitForFiles(server, ["Work/Milk.md": "Milk", "Fresh.md": "Fresh", "Work/Budget.md": "Budget"])
+        pick("Fresh", "File name")
+        let name = app.alerts["File name"].textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        sleep(1); name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "Bread.md")
+        app.alerts["File name"].buttons["Save"].tap()
+        waitForFiles(server, ["Work/Milk.md": "Milk", "Bread.md": "Fresh", "Work/Budget.md": "Budget"])
+        XCTAssertFalse(app.alerts["Error"].exists)
+    }
+    /// With the setting off, pulling the list does nothing.
+    @MainActor func testPullDownCanBeTurnedOff() throws {
+        let (app, server) = try launchOnServer(["Milk.md": "Milk"], pull: false)
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Milk").waitForExistence(timeout: 15))
+        try Data("Fresh".utf8).write(to: server.appendingPathComponent("Fresh.md"))
+        pullDown(app)
+        XCTAssertFalse(row(app, "Fresh").waitForExistence(timeout: 6))
+    }
+    /// The last words typed before closing the app are uploaded while it is closed.
+    @MainActor func testLeavingUploadsTheLastEdit() throws {
+        let (app, server) = try launchOnServer(["Milk.md": "Milk"])
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Milk").waitForExistence(timeout: 15))
+        sleep(1); row(app, "Milk").tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        let editor = app.textViews.firstMatch
+        tapBelowText(editor)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        sleep(3)
+        editor.typeText(" and bread")
+        XCUIDevice.shared.press(.home)
+        waitForFiles(server, ["Milk.md": "Milk and bread"])
+        XCTAssertNotEqual(app.state, .runningForeground)
+        app.activate()
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCTAssertEqual(editor.value as? String, "Milk and bread")
+        XCTAssertFalse(app.alerts["Error"].exists)
     }
     /// Return after the title goes on in ordinary text, and joining the lines makes it title again.
     @MainActor func testTitleLineWhileTyping() throws {

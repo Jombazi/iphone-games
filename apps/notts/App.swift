@@ -16,6 +16,17 @@ import Security
     }
 }
 
+/// Asks iOS to keep the app running for a moment after it is closed.
+@MainActor private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+    init() { id = UIApplication.shared.beginBackgroundTask(withName: "Sync") { self.end() } }
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 @MainActor final class NotesModel: ObservableObject {
     static let shared = NotesModel()
     @Published var notes: [VaultNote] = []
@@ -48,6 +59,10 @@ import Security
     @Published private(set) var syncProblem: String?
     @Published private(set) var lastSync = UserDefaults.standard.object(forKey: "lastSync") as? Date
     private var syncAgain = false
+    /// Notes deleted, renamed or moved so far. Each one is followed by a sync.
+    @Published private(set) var changes = 0
+    /// Nobody types while the app is away, so a sync then takes the open note too.
+    private var away = false
     private var revision = 0
     private var lastEditAt: Date?
     private var savedPassword = ""
@@ -61,6 +76,9 @@ import Security
             favorites = []; endpoint = ""; username = ""
             Prefs.reset()
             UserDefaults.standard.removeObject(forKey: "sourceMode")
+            #if NOTTS_TESTS
+            if TestServer.start() { endpoint = TestServer.address; username = "test"; password = "test"; savedPassword = "test" }
+            #endif
             if ProcessInfo.processInfo.arguments.contains("-nottsSamples") { addSamples() }
             if ProcessInfo.processInfo.arguments.contains("-nottsCode") {
                 pending = Task {
@@ -224,6 +242,7 @@ import Security
             await previous?.value
             do {
                 try await work(store)
+                changes += 1
                 let loaded = try await store.notes()
                 // Something typed meanwhile is not in the store yet; the reload after that edit shows both.
                 if before == revision { show(loaded) }
@@ -265,7 +284,8 @@ import Security
         repeat {
             syncAgain = false
             await flush()
-            let editingID = lastEditAt.map { Date().timeIntervalSince($0) < 2 } == true ? selected : nil
+            let typing = !away && lastEditAt.map { Date().timeIntervalSince($0) < 2 } == true
+            let editingID = typing ? selected : nil
             await store.setActiveCapture(editingID)
             let excluded = Set(editingID.map { [$0] } ?? [])
             do {
@@ -286,6 +306,29 @@ import Security
             }
         } while syncAgain
         syncing = false
+    }
+    /// Asked for by pulling the list down. On its own, because a list that changes breaks off its pull.
+    func pulled() async {
+        await Task {
+            await carryTicks()
+            await sync(asked: true)
+            await synced()
+        }.value
+    }
+    private func synced() async { while syncing { try? await Task.sleep(for: .milliseconds(100)) } }
+    func returned() { away = false }
+    /// Uploads what is left in the time iOS allows after the app is closed. The rest goes with the next sync.
+    func leave() {
+        away = true
+        let time = BackgroundTime()
+        Task {
+            await carryTicks()
+            let automatic = (UserDefaults.standard.object(forKey: "syncSeconds") as? Double ?? 30) > 0
+            // Never send the login to an address that is still being typed.
+            if automatic, !settingsOpen, (try? await store.hasUnsent()) == true { await sync() }
+            await synced()
+            time.end()
+        }
     }
     func storeAttachments(_ items: [NottsAttachment]) async throws -> String {
         let forbidden = CharacterSet(charactersIn: "\\/:*?\"<>|[]#").union(.controlCharacters)
@@ -400,6 +443,7 @@ struct EditorScreen: View {
             } message: { Text(NoteNaming.display($0)) }
             .alert("Error", isPresented: Binding(get: { model.error != nil && !sheetOpen }, set: { if !$0 { model.error = nil } })) { Button("OK") { model.error = nil } } message: { Text(model.error ?? "") }
     }
+    private struct Edits: Equatable { let text: String, changes: Int }
     private var running: some View {
         panels
             .ignoresSafeArea()
@@ -411,7 +455,7 @@ struct EditorScreen: View {
                     try? await Task.sleep(for: .seconds(prefs.syncSeconds > 0 ? prefs.syncSeconds : 30))
                 }
             }
-            .task(id: model.text) {
+            .task(id: Edits(text: model.text, changes: model.changes)) {
                 await loadInlineImages()
                 guard phase == .active else { return }
                 do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
@@ -419,8 +463,11 @@ struct EditorScreen: View {
                 await reconcileAndSync()
             }
             .onChange(of: phase) {
-                if phase == .background { inactiveAt = Date() }
-                if phase != .active { Task { await model.flush() } }
+                switch phase {
+                case .active: model.returned()
+                case .background: inactiveAt = Date(); model.leave()
+                default: Task { await model.flush() }
+                }
             }
             .onChange(of: prefs.keepAwake, initial: true) { UIApplication.shared.isIdleTimerDisabled = prefs.keepAwake }
             .onChange(of: prefs.newNoteFolder) { if model.selected == nil { model.newFolder = prefs.newNoteFolder } }
@@ -641,6 +688,14 @@ struct FolderPicker: View {
     }
 }
 
+private struct PullToSync: ViewModifier {
+    let on: Bool
+    let model: NotesModel
+    func body(content: Content) -> some View {
+        if on { content.refreshable { await model.pulled() } } else { content }
+    }
+}
+
 struct LibraryScreen: View, Equatable {
     let model: NotesModel
     let visible: Bool
@@ -711,6 +766,7 @@ struct LibraryScreen: View, Equatable {
                     if search.isEmpty { sections } else { ForEach(found) { row($0) } }
                 }
                 .listStyle(.plain).themed()
+                .modifier(PullToSync(on: prefs.pullToSync, model: model))
                 .onChange(of: searching) { if searching { proxy.scrollTo("search", anchor: .top) } }
             }
             .navigationTitle("Notes")

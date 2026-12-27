@@ -411,13 +411,14 @@ actor VaultStore {
         for blob in blobs { try? FileManager.default.removeItem(at: blobURL(blob)) }
         return move
     }
-    /// Whether something the new address doesn't reach still has to be uploaded or deleted.
-    private func hasUnsent(_ move: VaultMove) throws -> Bool {
+    /// Whether something still has to be uploaded or deleted. With a move, only what the new address doesn't reach counts.
+    func hasUnsent(_ move: VaultMove? = nil) throws -> Bool {
         let state = try load()
+        func counts(_ path: String) -> Bool { move?.file(path) == nil }
         return state.inFlightNote != nil
-            || state.notes.contains { $0.dirty && move.file($0.note.path) == nil }
-            || state.attachments.contains { $0.dirty && move.file($0.path) == nil }
-            || state.deletions.contains { move.file($0.path) == nil }
+            || state.notes.contains { $0.dirty && counts($0.note.path) }
+            || state.attachments.contains { $0.dirty && counts($0.path) }
+            || state.deletions.contains { counts($0.path) }
     }
 
     func sync(config: VaultConfig, password: String, excludingCaptureIDs: Set<UUID> = [], cellular: Bool = true) async throws {

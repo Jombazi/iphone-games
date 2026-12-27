@@ -57,6 +57,7 @@ struct Prefs: DynamicProperty {
 
     @AppStorage("syncSeconds") var syncSeconds = 30.0         // 0: only when asked
     @AppStorage("syncCellular") var cellular = true
+    @AppStorage("syncPull") var pullToSync = true
 
     var hidden: Set<String> { Set(hiddenFolders.components(separatedBy: "\n").filter { !$0.isEmpty }) }
     /// Without the notes in folders that are turned off, or in folders inside those.
@@ -198,6 +199,7 @@ private struct VaultSettings: View {
                     Text("Every 15 minutes").tag(900.0)
                     Text("Manually").tag(0.0)
                 }
+                Toggle("Pull down to sync", isOn: prefs.$pullToSync)
                 Toggle("Use mobile data", isOn: prefs.$cellular)
                 Choice("Added photos", prefs.$photoSize)
             }

@@ -164,6 +164,26 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(FakeServer.texts, expected)
         XCTAssertEqual(FakeServer.uploads, 2)
     }
+    func testKnowsWhetherSomethingIsUnsent() async throws {
+        let (store, _) = connected(["a.md": "a", "b.md": "b"])
+        func unsent() async throws -> Bool { try await store.hasUnsent() }
+        try await store.sync(config: server, password: "test")
+        var waits = try await unsent()
+        XCTAssertFalse(waits)
+        let notes = try await store.notes()
+        let a = try XCTUnwrap(notes.first { $0.path == "a.md" }), b = try XCTUnwrap(notes.first { $0.path == "b.md" })
+        try await store.saveEditedText(id: a.id, text: "a edited")
+        waits = try await unsent()
+        XCTAssertTrue(waits)
+        try await store.sync(config: server, password: "test")
+        try await store.remove(b.id)
+        waits = try await unsent()
+        XCTAssertTrue(waits)
+        try await store.sync(config: server, password: "test")
+        waits = try await unsent()
+        XCTAssertFalse(waits)
+        XCTAssertEqual(FakeServer.texts, ["a.md": "a edited"])
+    }
     func testWrongAddressOrUnsentEditsChangeNothing() async throws {
         let (store, _) = connected(["Work/a.md": "a", "b.md": "b"])
         try await store.sync(config: server, password: "test")
