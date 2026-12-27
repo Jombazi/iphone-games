@@ -14,6 +14,8 @@ final class NoteNamingTests: XCTestCase {
         func preview(_ path: String, _ text: String) -> String { NoteNaming.summary(VaultNote(path: path, text: text)).preview }
         XCTAssertEqual(preview("Car service.md", "# Car: service\n\n- [ ] Ask about **brakes**\n![[_attachments/x/Bill.pdf|Bill.pdf]]"), "Ask about brakes Bill.pdf")
         XCTAssertEqual(preview("Existing.md", "Other\nbody"), "Other body")
+        XCTAssertEqual(preview("Door.md", "![[Door.png]]\nFront door"), "Front door")
+        XCTAssertEqual(preview("Door.md", "See ![[Door.png]]"), "See Door.png")
         XCTAssertEqual(preview("\(UUID().uuidString).md", "Only a title"), "")
         XCTAssertEqual(preview("Router.md", "---\njoplin_id: \"1\"\ntags:\n  - FAV\n---\n\n~~Old~~ `x`\n---\n| **a** | b |\n|---|---|\n1. [ ] one"), "Old x a b one")
     }
@@ -32,6 +34,19 @@ final class NoteNamingTests: XCTestCase {
         XCTAssertNil(name("0123456789abcdef0123456789abcdef.md", ""))
         let long = String(repeating: "word ", count: 80)
         XCTAssertNil(name(NoteNaming.fileStem(long)! + ".md", long))
+    }
+
+    /// A picture at the top is not the title, even when it is called like the note.
+    func testPictureAboveTheWordsIsNotTheTitle() {
+        func title(_ path: String, _ text: String) -> String { NoteNaming.summary(VaultNote(path: path, text: text)).title }
+        let id = "\(UUID().uuidString).md"
+        XCTAssertEqual(title("Door.md", "![[Door.png]]\nFront door"), "Door")
+        XCTAssertEqual(title("Front door.md", "![[Door.png]]\nFront door"), "Front door")
+        XCTAssertEqual(title(id, "![[Door.png]]\n![](a%20b.jpg)\nFront door\nBlue"), "Front door")
+        XCTAssertEqual(title(id, "![[Door.png]]"), "Door.png")
+        XCTAssertEqual(NoteNaming.fileStem("![[Door.png]]\nFront door"), "Front door")
+        XCTAssertEqual(NoteFrame(VaultNote(path: "Door.md", text: "![[Door.png]]\nFront door")).name, "Door")
+        XCTAssertNil(NoteFrame(VaultNote(path: "Front door.md", text: "![[Door.png]]\nFront door")).name)
     }
 
     /// Opening a note and handing it back unchanged gives the same file.

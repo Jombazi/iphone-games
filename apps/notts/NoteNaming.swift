@@ -1,34 +1,49 @@
 import Foundation
 
 enum NoteNaming {
-    /// A line's words, without anything Markdown.
-    private static func words(_ line: String) -> String {
-        RichText.words(RichText.line(Array(line.utf16.prefix(400))))
+    /// A line's words, without anything Markdown. `file` when they are only the names of files, `picture` when only of pictures.
+    private struct Line { let text: String, file: Bool, picture: Bool }
+    private static let pictures: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "svg", "bmp", "tif", "tiff"]
+    private static func read(_ line: String) -> Line {
+        let cells = RichText.line(Array(line.utf16.prefix(400))), text = RichText.words(cells)
+        let files = cells.filter { RichText.kind($0) == .embed }
+        guard !files.isEmpty else { return Line(text: text, file: false, picture: false) }
+        let file = RichText.words(cells.filter { RichText.kind($0) != .embed }).isEmpty
+        let picture = file && files.allSatisfy { cell in
+            pictures.contains((RichText.embed(cell.raw ?? "").name as NSString).pathExtension.lowercased())
+        }
+        return Line(text: text, file: file, picture: picture)
     }
 
-    /// The first lines that have words in them.
-    private static func lines(_ text: String, limit: Int) -> [String] {
-        var found: [String] = [], length = 0
+    /// The first lines that have words in them. With `title`, no further than the line that is the title.
+    private static func lines(_ text: String, title: Bool = false) -> [Line] {
+        var found: [Line] = [], length = 0
         text.enumerateLines { line, stop in
             guard !line.hasPrefix("```"), !line.hasPrefix("~~~") else { return }
-            let value = words(line)
-            guard !value.isEmpty else { return }
+            let value = read(line)
+            guard !value.text.isEmpty else { return }
             found.append(value)
-            length += value.count
-            stop = found.count == limit || length > 400
+            length += value.text.count
+            stop = found.count == 12 || length > 400 || (title && !value.file)
         }
         return found
     }
+    /// A picture above the words is not the title, unless there is nothing else.
+    private static func title(_ found: [Line]) -> Int? { found.firstIndex { !$0.file } ?? found.indices.first }
 
-    static func firstLine(_ text: String) -> String? { lines(text, limit: 1).first }
+    static func firstLine(_ text: String) -> String? {
+        let found = lines(text, title: true)
+        return title(found).map { found[$0].text }
+    }
 
     /// What the list shows for a note.
     struct Summary: Equatable { let title: String, preview: String }
     static func summary(_ note: VaultNote) -> Summary {
         let frame = NoteFrame(note)
-        var found = lines(frame.body(note.text), limit: 12)
-        let title = frame.name ?? (found.isEmpty ? NoteFrame.fileName(note) ?? "New note" : found.removeFirst())
-        return Summary(title: title, preview: found.joined(separator: " "))
+        var found = lines(frame.body(note.text)), name = frame.name
+        if name == nil, let i = title(found) { name = found.remove(at: i).text }
+        return Summary(title: name ?? NoteFrame.fileName(note) ?? "New note",
+                       preview: found.filter { !$0.picture }.map(\.text).joined(separator: " "))
     }
     static func display(_ note: VaultNote) -> String { summary(note).title }
 

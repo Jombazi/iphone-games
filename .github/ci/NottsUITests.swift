@@ -14,9 +14,9 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(row(app, "Travel notes").exists)
         app.navigationBars["Notes"].buttons["Done"].tap()
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
-        editor.tap()
+        tapBelowText(editor)
         editor.typeText("!")
-        XCTAssertTrue((editor.value as? String ?? "").contains("Bring a map!"))
+        XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.43)).press(forDuration: 0.03, thenDragTo: editor.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.43)))
         XCTAssertFalse(app.navigationBars["Notes"].exists)
         XCTAssertTrue(editor.exists)
@@ -67,7 +67,7 @@ final class NottsUITests: XCTestCase {
         row(app, "Travel notes").tap()
         XCTAssertTrue(library.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
-        editor.tap()
+        tapBelowText(editor)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
     }
     /// Writes to the Mac's /tmp so CI can upload what the simulator actually drew.
@@ -129,6 +129,8 @@ final class NottsUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ","))
     }
     @MainActor private func row(_ app: XCUIApplication, _ title: String) -> XCUIElement { rows(app, title).firstMatch }
+    /// The empty space under a short note, where a tap must put the caret after the last word.
+    @MainActor private func tapBelowText(_ editor: XCUIElement) { editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap() }
     /// A real touch at the button's position: XCTest calls some toolbar items "not hittable" and refuses element taps.
     @MainActor private func touch(_ element: XCUIElement) { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
     @MainActor private func launch(_ arguments: [String] = [], typing text: String) -> (XCUIApplication, XCUIElement) {
@@ -179,7 +181,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         library.buttons["Done"].tap()
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
-        editor.tap()
+        tapBelowText(editor)
         editor.typeText("!")
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
     }
@@ -196,7 +198,7 @@ final class NottsUITests: XCTestCase {
             XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
             app.navigationBars["Notes"].buttons["Done"].tap()
             XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
-            editor.tap()
+            tapBelowText(editor)
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         }
         let italic = app.buttons["notts.editor.italic"]

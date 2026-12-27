@@ -185,9 +185,9 @@ private struct VaultSettings: View {
     var body: some View {
         SettingsPage(title: "Vault") {
             Section {
-                LabeledContent("Address") { TextField("https://", text: $model.endpoint).keyboardType(.URL).accessibilityLabel("Address") }
-                LabeledContent("Username") { TextField("", text: $model.username).accessibilityLabel("Username") }
-                LabeledContent("Password") { SecureField("", text: $model.password).accessibilityLabel("Password") }
+                field("Address") { TextField("https://", text: $model.endpoint).keyboardType(.URL) }
+                field("Username") { TextField("", text: $model.username) }
+                field("Password") { SecureField("", text: $model.password) }
             }
             .multilineTextAlignment(.trailing).textInputAutocapitalization(.never).autocorrectionDisabled()
             Section {
@@ -212,6 +212,13 @@ private struct VaultSettings: View {
                 }
                 .disabled(model.syncing || model.config == nil)
             }
+        }
+    }
+    /// The name is read out once, with the box it belongs to.
+    private func field<Box: View>(_ name: String, @ViewBuilder _ box: () -> Box) -> some View {
+        HStack(spacing: 16) {
+            Text(name).accessibilityHidden(true)
+            box().accessibilityLabel(name).frame(maxWidth: .infinity)
         }
     }
 }
