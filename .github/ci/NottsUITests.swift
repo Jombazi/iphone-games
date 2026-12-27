@@ -331,7 +331,7 @@ final class NottsUITests: XCTestCase {
         sleep(1); library.buttons["Done"].tap()
         XCTAssertTrue(library.waitForNonExistence(timeout: 5)); sleep(1)
         code.tap()
-        XCTAssertTrue(copied.waitForExistence(timeout: 1))
+        XCTAssertTrue(copied.waitForExistence(timeout: 2))
         shot("code-copied")
         XCTAssertTrue(copied.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.exists)

@@ -868,7 +868,10 @@ struct NottsEditor: UIViewRepresentable {
             let size = CGSize(width: ceil(label.intrinsicContentSize.width) + 20, height: ceil(label.intrinsicContentSize.height) + 10)
             label.frame = CGRect(origin: CGPoint(x: max(8, min(place.minX, window.bounds.width - size.width - 8)), y: place.minY - size.height - 4), size: size)
             window.addSubview(label)
-            UIView.animate(withDuration: 0.3, delay: 1.2, options: []) { label.alpha = 0 } completion: { _ in label.removeFromSuperview() }
+            // A delayed animation would make it transparent to VoiceOver at once.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                UIView.animate(withDuration: 0.3) { label.alpha = 0 } completion: { _ in label.removeFromSuperview() }
+            }
         }
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             target(at: gestureRecognizer.location(in: view)) != nil
