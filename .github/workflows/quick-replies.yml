@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/qr-stuck-row'
     runs-on: macos-15
     timeout-minutes: 25
     env:

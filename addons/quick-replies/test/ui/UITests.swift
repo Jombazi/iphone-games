@@ -52,6 +52,55 @@ private struct ServerState: Decodable {
     private var box: XCUIElement { app.textViews["box"] }
     private var boxText: String { box.value as? String ?? "" }
 
+    /// Blue pixels on the screen: the outline of the first reply. Asks what is drawn, not what iOS says exists.
+    private func rowPixels() -> Int {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return -1 }
+        let width = image.width, height = image.height
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        data.withUnsafeMutableBytes { bytes in
+            let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                    bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        var count = 0
+        for i in stride(from: 0, to: data.count, by: 4)
+        where data[i + 2] > 190 && data[i] < 110 && data[i + 1] > 70 && data[i + 1] < 190 { count += 1 }
+        return count
+    }
+
+    /// Taps a reply and checks that the row leaves the screen and stays away until the answer has ended.
+    private func tapAndWatch(_ modes: String...) throws {
+        continueAfterFailure = false
+        app.terminate()
+        _ = try get("reset")
+        app.launchArguments = modes
+        app.launch()
+        for round in 1...3 {
+            let replies = [first, second, ["Third best", "Third two", "Third three"]][round - 1]
+            try wait("round \(round): replies appear", seconds: 40) { shows(replies) }
+            Thread.sleep(forTimeInterval: 1)
+            let before = rowPixels()
+            XCTAssertGreaterThan(before, 400, "round \(round): the row should be drawn")
+            app.buttons[replies[0]].tap()
+            let start = Date()
+            var seen: [String] = [], late = 0
+            while Date().timeIntervalSince(start) < 7 {
+                let pixels = rowPixels(), time = Date().timeIntervalSince(start)
+                seen.append(String(format: "%.1fs:%d%@", time, pixels, app.buttons[replies[1]].exists ? "+" : ""))
+                if time > 1, pixels > before / 4 { late += 1; if late == 1 { shot("stuck-\(modes.joined())-\(round)") } }
+            }
+            print("WATCH \(modes) round \(round) before \(before): \(seen.joined(separator: " "))")
+            XCTAssertEqual(late, 0, "round \(round): the row is still drawn after the tap: \(seen)")
+        }
+    }
+
+    func testRowLeavesTheScreen() throws { try tapAndWatch("-plain") }
+    func testRowLeavesTheScreenWhileTheAppAnimates() throws { try tapAndWatch("-animated") }
+    func testRowLeavesTheScreenInASeparateHost() throws { try tapAndWatch("-hosted") }
+    func testRowLeavesTheScreenInASeparateAnimatedHost() throws { try tapAndWatch("-hosted", "-animated") }
+    func testRowStaysAwayWhenTheAppSendsLate() throws { try tapAndWatch("-slow") }
+
     func testTapSendsOnceAndNewRepliesFollow() throws {
         try launch()
         try wait("three replies appear") { shows(first) }

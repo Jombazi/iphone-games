@@ -6,7 +6,8 @@ import UIKit
 
 let typed = "http://127.0.0.1:8765" // what the user enters; it only redirects
 let base = "https://127.0.0.1:8766"
-let usesBearer = ProcessInfo.processInfo.arguments.contains("-bearer")
+func mode(_ name: String) -> Bool { ProcessInfo.processInfo.arguments.contains(name) }
+let usesBearer = mode("-bearer")
 
 /// Keeps the sign-in cookie, like the real app's own session.
 let signedIn = URLSession(configuration: .ephemeral)
@@ -57,8 +58,10 @@ func signIn() async {
             messages.append("Reply to: \(text)")
             for _ in 0..<80 { // a long streamed answer
                 try? await Task.sleep(for: .milliseconds(100))
-                messages[messages.count - 1] += " word"
-                itemsRevision += 1
+                withAnimation(mode("-animated") ? .smooth(duration: 0.6) : nil) {
+                    messages[messages.count - 1] += " word"
+                    itemsRevision += 1
+                }
             }
             endedTurns += 1
             isResponding = false
@@ -104,16 +107,61 @@ struct Box: UIViewRepresentable {
 
 struct Slots { var accessory: AnyView? }
 
+/// Like the real app's shared message box: drawn by a separate host from a stored copy of the slots.
+struct Hosted<Content: View>: UIViewControllerRepresentable {
+    let content: Content
+    func makeUIViewController(context: Context) -> UIHostingController<Content> {
+        let host = UIHostingController(rootView: content)
+        host.sizingOptions = .intrinsicContentSize
+        host.view.backgroundColor = .clear
+        return host
+    }
+    func updateUIViewController(_ host: UIHostingController<Content>, context: Context) { host.rootView = content }
+}
+
 struct ChatView: View {
     @State var session = ChatSession()
     @State var text = ""
     @State var keychain = ""
+    @State var submitting = false
 
     func submit() {
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !submitting else { return }
         let message = text
-        text = ""
-        session.send(message)
+        if mode("-slow") { // still reconnecting: takes the message, sends it seconds later
+            submitting = true
+            Task {
+                try? await Task.sleep(for: .seconds(6))
+                text = ""
+                submitting = false
+                session.send(message)
+            }
+            return
+        }
+        withAnimation(mode("-animated") ? .smooth(duration: 0.6) : nil) {
+            text = ""
+            session.send(message)
+        }
+    }
+
+    @ViewBuilder func composer(_ slots: Slots) -> some View {
+        let stack = VStack(spacing: 8) {
+            slots.accessory
+            HStack {
+                Box(text: $text, submit: submit).frame(height: 40)
+                Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                    .accessibilityLabel("Send")
+                    .foregroundStyle(.gray) // only the replies row is blue, so the tests can look for it
+            }
+            .padding(8)
+            .background(.quaternary, in: .rect(cornerRadius: 22))
+            .padding(.horizontal, 12)
+        }
+        if mode("-animated") {
+            GlassEffectContainer { stack }.animation(.smooth(duration: 0.6), value: session.itemsRevision)
+        } else {
+            stack
+        }
     }
 
     var body: some View {
@@ -126,15 +174,7 @@ struct ChatView: View {
             }
             Text(keychain).font(.caption)
             if session.isResponding { Text("answering").font(.caption) }
-            slots.accessory
-            HStack {
-                Box(text: $text, submit: submit).frame(height: 40)
-                Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.title) }
-                    .accessibilityLabel("Send")
-            }
-            .padding(8)
-            .background(.quaternary, in: .rect(cornerRadius: 22))
-            .padding(.horizontal, 12)
+            if mode("-hosted") { Hosted(content: composer(slots)).fixedSize(horizontal: false, vertical: true) } else { composer(slots) }
         }
         .preferredColorScheme(.dark)
         .task {

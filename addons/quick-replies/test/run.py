@@ -137,7 +137,7 @@ test = subprocess.run(["xcodebuild", "test", "-project", str(work / "QuickReplie
                        "-resultBundlePath", str(work / "result.xcresult"), "-derivedDataPath", str(work / "derived")],
                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 print("\n".join(line for line in test.stdout.splitlines()
-                if re.search(r"error:|Test Case|FALLBACK|Executed|TEST |warning: .*UITests", line)))
+                if re.search(r"error:|Test Case|FALLBACK|WATCH|Executed|TEST |warning: .*UITests", line)))
 if test.returncode and "Test Case" not in test.stdout:
     print(test.stdout[-4000:])
 subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(work / "result.xcresult"),
