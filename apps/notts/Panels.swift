@@ -2,12 +2,11 @@
 import SwiftUI
 import UIKit
 
-/// The library and the editor sit side by side at full width. One animator moves both, and the finger scrubs it.
+/// The editor never moves. The library slides over it from the left and stops short of the right edge.
 struct NottsPanels<Library: View, Editor: View>: UIViewControllerRepresentable {
     @Binding var libraryOpen: Bool
     let onDragStart: () -> Void
-    /// Library open, and whether an abandoned swipe closed a keyboard that should come back.
-    let onSettle: (Bool, Bool) -> Void
+    let onSettle: (Bool) -> Void
     @ViewBuilder let library: Library
     @ViewBuilder let editor: Editor
 
@@ -18,9 +17,9 @@ struct NottsPanels<Library: View, Editor: View>: UIViewControllerRepresentable {
         controller.library.rootView = AnyView(library)
         controller.editor.rootView = AnyView(editor)
         controller.onDragStart = onDragStart
-        controller.onSettle = { open, keyboard in
+        controller.onSettle = { open in
             if libraryOpen != open { libraryOpen = open }
-            onSettle(open, keyboard)
+            onSettle(open)
         }
         controller.show(libraryOpen)
     }
@@ -30,13 +29,17 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
     let library: UIHostingController<AnyView>
     let editor: UIHostingController<AnyView>
     var onDragStart: () -> Void = {}
-    var onSettle: (Bool, Bool) -> Void = { _, _ in }
-    private var open = false        // where the panels rest, or are heading
-    private var requested = false   // where they must end up
+    var onSettle: (Bool) -> Void = { _ in }
+    private let strip = UIView()    // catches taps on the editor beside the open library
+    private var open = false        // where the library rests, or is heading
+    private var requested = false   // where it must end up
     private var lastBinding = false // last value SwiftUI asked for
     private var heading = false
-    private var startX: CGFloat = 0
+    private var start = CGPoint.zero
+    private var tracking = false
+    private var keyboardDismissed = false
     private var animator: UIViewPropertyAnimator?
+    private var libraryWidth: CGFloat { view.bounds.width > 412 ? 382 : max(view.bounds.width - 30, 1) }
 
     init(library: AnyView, editor: AnyView) {
         self.library = UIHostingController(rootView: library)
@@ -49,9 +52,13 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         view.clipsToBounds = true
-        for child in [library, editor] {
+        // The raised dark grey keeps the library's edge visible against the black editor.
+        library.traitOverrides.userInterfaceLevel = .elevated
+        for child in [editor, library] {
             addChild(child); view.addSubview(child.view); child.didMove(toParent: self)
         }
+        view.insertSubview(strip, belowSubview: library.view)
+        strip.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(stripTapped)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
@@ -61,74 +68,92 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
 
     private func place() {
         let size = view.bounds.size
-        for (panel, x) in [(library.view!, open ? 0 : -size.width), (editor.view!, open ? size.width : 0)] {
-            panel.bounds = CGRect(origin: .zero, size: size)
-            panel.center = CGPoint(x: x + size.width / 2, y: size.height / 2)
-        }
+        editor.view.frame = view.bounds
+        strip.frame = view.bounds
+        strip.isUserInteractionEnabled = open
+        library.view.frame = CGRect(x: open ? 0 : -libraryWidth, y: 0, width: libraryWidth, height: size.height)
         library.view.accessibilityElementsHidden = !open
         editor.view.accessibilityElementsHidden = open
     }
-    /// Called on every SwiftUI update, so only a real change of the binding may move the panels.
+    /// Called on every SwiftUI update, so only a real change of the binding may move the library.
     func show(_ value: Bool) {
         guard value != lastBinding else { return }
         lastBinding = value; requested = value
-        if animator == nil, open != value { begin(to: value).startAnimation() }
+        if animator == nil, open != value { slide(to: value) }
+    }
+    @objc private func stripTapped() {
+        guard animator == nil, open else { return }
+        requested = false
+        slide(to: false)
+    }
+    private func slide(to target: Bool) {
+        view.endEditing(true)
+        begin(to: target).startAnimation()
     }
     private func begin(to target: Bool) -> UIViewPropertyAnimator {
         let origin = open
-        let wasEditing = !origin && Self.holdsFirstResponder(editor.view)
         heading = target
         let animator = UIViewPropertyAnimator(duration: 0.35, dampingRatio: 0.85) {
             self.open = target
             self.place()
-            self.view.endEditing(true)
         }
         animator.addCompletion { position in
             let result = position == .end ? target : origin
             self.animator = nil
             self.open = result
             self.place()
-            if self.requested != result { self.begin(to: self.requested).startAnimation(); return }
+            if self.requested != result { self.slide(to: self.requested); return }
             self.lastBinding = result
-            self.onSettle(result, wasEditing && !result)
+            self.onSettle(result)
         }
         self.animator = animator
         return animator
     }
-    private static func holdsFirstResponder(_ view: UIView) -> Bool {
-        view.isFirstResponder || view.subviews.contains { holdsFirstResponder($0) }
-    }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
-        let x = pan.location(in: view).x
-        let sign: CGFloat = heading ? 1 : -1
-        switch pan.state {
-        case .began:
-            startX = x
+        let point = pan.location(in: view), velocity = pan.velocity(in: view)
+        if pan.state == .began {
+            start = point; tracking = true; keyboardDismissed = false
             onDragStart()
             let animator = begin(to: !open)
             animator.startAnimation(); animator.pauseAnimation()
+            return
+        }
+        guard tracking, let animator else { return }
+        let sign: CGFloat = heading ? 1 : -1
+        let travel = (point.x - start.x) * sign, speed = velocity.x * sign
+        let completes = speed >= 0 && (travel >= 40 || speed >= 130)
+        switch pan.state {
         case .changed:
-            animator?.fractionComplete = min(max((x - startX) * sign / max(view.bounds.width, 1), 0), 0.999)
-        case .ended:
-            let travel = (x - startX) * sign, speed = pan.velocity(in: view).x * sign
-            finish(speed >= 0 && (travel >= 40 || speed >= 130))
-        case .cancelled, .failed:
-            finish(false)
+            if abs(velocity.y) > 400 || abs(point.y - start.y) > 240 { finish(false); return }
+            let fraction = min(max((travel - 12) / libraryWidth, 0), 0.999)
+            animator.fractionComplete = fraction
+            if fraction > (heading ? 0.1 : 0.25) { dismissKeyboard() }
+            if speed > 1000 { finish(completes) }
+        case .ended: finish(completes)
+        case .cancelled, .failed: finish(false)
         default: break
         }
     }
+    private func dismissKeyboard() {
+        guard !keyboardDismissed else { return }
+        keyboardDismissed = true
+        view.endEditing(true)
+    }
     private func finish(_ completes: Bool) {
         guard let animator else { return }
+        tracking = false
+        if completes { dismissKeyboard() }
         requested = completes ? heading : !heading
         animator.isReversed = !completes
-        animator.continueAnimation(withTimingParameters: nil, durationFactor: 0)
+        animator.continueAnimation(withTimingParameters: UISpringTimingParameters(dampingRatio: 0.85),
+                                   durationFactor: 1 - animator.fractionComplete)
     }
 
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
         guard animator == nil, let pan = recognizer as? UIPanGestureRecognizer else { return false }
         let speed = pan.velocity(in: view)
-        return abs(speed.x) > abs(speed.y) && (open ? speed.x < 0 : speed.x > 0)
+        return abs(speed.x) > abs(speed.y) && abs(speed.y) <= 400 && (open ? speed.x < 0 : speed.x > 0)
     }
     /// Vertical scrolling waits only until this pan has seen that the drag is not sideways.
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {

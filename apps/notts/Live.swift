@@ -165,11 +165,13 @@ enum LiveError: LocalizedError {
 
 struct LivePinsScreen: View {
     @ObservedObject var bridge: LiveBridge
+    @AppStorage("cardCentered") private var centered = false
+    @AppStorage("cardTheme") private var theme = CardTheme.midnight.rawValue
     var body: some View {
         List {
             ForEach(bridge.pins) { pin in
                 HStack {
-                    PinCard(text: pin.body, size: .small, centered: false, theme: .midnight, image: PinImage.load(pin.image))
+                    PinCard(text: pin.body, size: .small, centered: centered, theme: CardTheme(stored: theme), image: PinImage.load(pin.image))
                     if !bridge.activeIDs.contains(pin.id) { Button("Pin") { bridge.repin(pin) } }
                     Button("Unpin", role: .destructive) { bridge.unpin(pin) }
                 }
@@ -185,13 +187,56 @@ struct LiveCardSettings: View {
     @AppStorage("cardSize") private var size = CardSize.standard.rawValue
     @AppStorage("cardCentered") private var centered = false
     @AppStorage("cardTheme") private var theme = CardTheme.midnight.rawValue
+    private let ink = Color(red: 0.043, green: 0.051, blue: 0.078)
+    private let text = Color(red: 0.945, green: 0.949, blue: 0.965)
+    private let muted = Color(red: 0.620, green: 0.643, blue: 0.718)
+    private let amber = Color(red: 1.0, green: 0.624, blue: 0.102)
+    private var cardSize: CardSize { CardSize(stored: size) }
+    /// Same controls as LivePin's settings.
     var body: some View {
-        Form {
-            PinCard(text: "Trip\n- [x] Seat 12A\n- [ ] Platform 3", size: CardSize(stored: size), centered: centered, theme: CardTheme(stored: theme))
-            Picker("Size", selection: $size) { ForEach(CardSize.allCases, id: \.rawValue) { Text($0.name).tag($0.rawValue) } }
-            Toggle("Center text", isOn: $centered)
-            Picker("Theme", selection: $theme) { ForEach(CardTheme.choices(for: theme), id: \.rawValue) { Text($0.name).tag($0.rawValue) } }
+        VStack(alignment: .leading, spacing: 18) {
+            PinCard(text: "Trip\n- [x] Seat 12A, car 5\n- [ ] Platform 3, departs 18:40",
+                    size: cardSize, centered: centered, theme: CardTheme(stored: theme))
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .accessibilityHidden(true)
+            HStack(spacing: 12) {
+                Button { size = max(cardSize.rawValue - 1, 0) } label: {
+                    Image(systemName: "textformat.size.smaller").frame(width: 52, height: 44)
+                }
+                .disabled(cardSize == .small)
+                .accessibilityLabel("Smaller text")
+                Text(cardSize.name).font(.headline).foregroundColor(text).frame(maxWidth: .infinity)
+                Button { size = min(cardSize.rawValue + 1, CardSize.allCases.count - 1) } label: {
+                    Image(systemName: "textformat.size.larger").frame(width: 52, height: 44)
+                }
+                .disabled(cardSize == .extraLarge)
+                .accessibilityLabel("Larger text")
+            }
+            .font(.title3.weight(.semibold))
+            .buttonStyle(.bordered).tint(amber)
+            Picker("Alignment", selection: $centered) {
+                Text("Left").tag(false)
+                Text("Center").tag(true)
+            }
+            .pickerStyle(.segmented)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 6), spacing: 4) {
+                ForEach(CardTheme.choices(for: theme), id: \.rawValue) { option in
+                    Button { theme = option.rawValue } label: {
+                        Circle().fill(option.fill)
+                            .overlay(Circle().stroke(muted.opacity(0.6), lineWidth: 1))
+                            .frame(width: 34, height: 34)
+                            .overlay(Circle().stroke(text, lineWidth: theme == option.rawValue ? 3 : 0).padding(-5))
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                    .accessibilityLabel(option.name)
+                    .accessibilityAddTraits(theme == option.rawValue ? .isSelected : [])
+                }
+            }
+            Spacer(minLength: 0)
         }
+        .padding(20)
+        .background(ink.ignoresSafeArea())
+        .navigationTitle("Live card").navigationBarTitleDisplayMode(.inline)
         .onChange(of: size) { _ in restyle() }
         .onChange(of: centered) { _ in restyle() }
         .onChange(of: theme) { _ in restyle() }

@@ -10,10 +10,9 @@ struct MarkdownEdit {
 }
 
 struct MarkdownSpan: Equatable {
-    enum Kind: Equatable { case heading(Int), bold, italic, boldItalic, strike, code, codeBlock, quote, list, link }
-    let kind: Kind
-    let range: NSRange      // the text that carries the style
-    let markers: [NSRange]  // the Markdown characters around it
+    enum Style: Equatable { case markup, heading, bold, italic, strike, link, code, shaded, task, indent }
+    let style: Style
+    let range: NSRange
 }
 
 /// All offsets are UTF-16, exactly like UITextView. No source normalization is performed.
@@ -147,36 +146,73 @@ enum Markdown {
         return MarkdownEdit(text: output, selection: NSRange(location: mappedStart, length: max(0, mappedEnd - mappedStart)))
     }
 
+    private struct Rule {
+        let regex: NSRegularExpression
+        let exclusive: Bool
+        let styles: [(Int, MarkdownSpan.Style)]
+        init(_ pattern: String, exclusive: Bool = false, _ styles: [(Int, MarkdownSpan.Style)]) {
+            regex = try! NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
+            self.exclusive = exclusive; self.styles = styles
+        }
+    }
+    /// The order and the "exclusive" flags follow Drafts' GitHub Markdown grammar: nothing is styled inside an exclusive match.
+    private static let rules: [Rule] = [
+        // Whole lines
+        Rule(#"^(```[^\r\n]*\R)([\s\S]*?)^(```)[ \t]*$"#, exclusive: true, [(1, .markup), (1, .code), (2, .code), (3, .markup), (3, .code)]),
+        Rule(#"^(#{1,6}) ([^\r\n]+?)((?: \1)?)$"#, exclusive: true, [(1, .markup), (2, .heading), (3, .markup)]),
+        Rule(#"^(?: {4,}|\t+)(?![-*+>] |\d+[.)] )(\S[^\r\n]*)"#, exclusive: true, [(1, .code)]),
+        Rule(#"^([*-]{3,})$"#, exclusive: true, [(1, .markup)]),
+        Rule(#"^(\h*(?:[-*+]|\d+[.)]) |\h*>[> ]+)"#, [(1, .indent)]),
+        Rule(#"^\h*(?:[-*+]|\d+[.)])? ?\[[xX]\] ([^\r\n]*)"#, [(1, .strike)]),
+        Rule(#"^\h*([-*+]|\d+[.)]) "#, [(1, .markup)]),
+        Rule(#"^(\h*>[> ]+)([^\r\n]*)"#, [(1, .markup), (2, .italic)]),
+        // Inside a line
+        Rule(#"(?<![\\`])(`)(?!`)(\S[^\r\n]*?)(?<!`)(`)(?![\\`])"#, exclusive: true, [(1, .markup), (1, .code), (2, .code), (2, .shaded), (3, .markup), (3, .code)]),
+        Rule(#"(!?\[\[)([^\[\]\r\n]+)(\]\])"#, exclusive: true, [(1, .markup), (2, .link), (2, .italic), (3, .markup)]),
+        Rule(#"(!?\[)([^\[\]\r\n]+)(\]\(\S[^)\r\n]*\))"#, exclusive: true, [(1, .markup), (2, .link), (3, .markup)]),
+        Rule(#"(?<![\\_\w])(_)(?![\\_])(\S[^\r\n]*?)(?<![\\_\s])(_)(?![\\_\w])"#, [(1, .markup), (2, .italic), (3, .markup)]),
+        Rule(#"(?<![\\*])(\*)(?![\\*])(\S[^\r\n]*?)(?<![\\*\s])(\*)(?![\\*])"#, [(1, .markup), (2, .italic), (3, .markup)]),
+        Rule(#"(?<![\\*])(\*{3})(?![\s*])([^\r\n]+?)(?<![\\\s*])(\*{3})(?!\*)"#, [(1, .markup), (2, .bold), (2, .italic), (3, .markup)]),
+        Rule(#"(?<![\\\w])(__)(?![\s_])([^\r\n]+?)(?<!\s)(__)(?![\\\w*])"#, [(1, .markup), (2, .bold), (3, .markup)]),
+        Rule(#"(?<!\\)(\*\*)(?!\s)([^\r\n]+?)(?<!\s)(\*\*)(?!\*)"#, [(1, .markup), (2, .bold), (3, .markup)]),
+        Rule(#"(?<!\\)(~~)(\S[^\r\n]*?)(~~)"#, [(1, .markup), (2, .strike), (3, .markup)]),
+        Rule(#"(\[)((?![ xX]\])[^\[\]\r\n]+)(\] ?\[[^\[\]\r\n]*\])"#, exclusive: true, [(1, .markup), (2, .link), (3, .markup)]),
+        Rule(#"^(\[)([^\[\]\r\n]+)(\]: [^\r\n]*)"#, exclusive: true, [(1, .markup), (2, .link), (3, .markup)]),
+        Rule(#"(\[)(\^[^\[\]\r\n]+)(\])"#, exclusive: true, [(1, .markup), (2, .link), (3, .markup)]),
+        Rule(#"(?<![\\<])(</?[A-Za-z!][^<>\r\n]{0,299}>)"#, [(1, .markup)]),
+        Rule(#"^[ \t]*(?:[-*+] +)?(\[[ xX]\])"#, [(1, .task)])
+    ]
+
+    /// Styles to apply in order. The characters themselves always stay visible.
     static func spans(_ text: String) -> [MarkdownSpan] {
-        let full = NSRange(location: 0, length: (text as NSString).length)
-        var found: [MarkdownSpan] = [], code: [NSRange] = []
-        func each(_ pattern: String, _ body: (NSTextCheckingResult) -> Void) {
-            let regex = try! NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
-            for match in regex.matches(in: text, range: full)
-            where !code.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) { body(match) }
+        let length = (text as NSString).length
+        var found: [MarkdownSpan] = [], taken: [NSRange] = []
+        for rule in rules {
+            var start: Int? = 0
+            while let from = start, from < length {
+                start = nil
+                rule.regex.enumerateMatches(in: text, options: [.withTransparentBounds, .withoutAnchoringBounds],
+                                            range: NSRange(location: from, length: length - from)) { match, _, stop in
+                    guard let match else { return }
+                    let range = match.range
+                    // Formatting may surround an exclusive match, as in **[a](b)**, but not start or end inside it.
+                    let clash = taken.first { other in
+                        let shared = NSIntersectionRange(other, range).length
+                        return shared > 0 && (shared < other.length || other.length == range.length)
+                    }
+                    if let clash {
+                        // Search again from just past the clash.
+                        start = range.location >= clash.location ? NSMaxRange(clash) : range.location + 1
+                        stop.pointee = true
+                        return
+                    }
+                    for (group, style) in rule.styles where match.range(at: group).length > 0 {
+                        found.append(MarkdownSpan(style: style, range: match.range(at: group)))
+                    }
+                    if rule.exclusive { taken.append(range) }
+                }
+            }
         }
-        func inline(_ kind: MarkdownSpan.Kind, _ pattern: String) {
-            each(pattern) { found.append(.init(kind: kind, range: $0.range(at: 2), markers: [$0.range(at: 1), $0.range(at: 3)])) }
-        }
-        each("^(`{3,}|~{3,})[^\\n]*\\n(?:[\\s\\S]*?\\n)?\\1[ \\t]*$") { found.append(.init(kind: .codeBlock, range: $0.range, markers: [])) }
-        code = found.map(\.range)
-        inline(.code, "(?<![`\\\\])(`)([^`\\n]+)(`)(?!`)")
-        code = found.map(\.range)
-        each("^(#{1,6}[ \\t]+)([^\\r\\n]*)") { match in
-            let marker = match.range(at: 1)
-            let level = (text as NSString).substring(with: marker).filter { $0 == "#" }.count
-            found.append(.init(kind: .heading(level), range: match.range, markers: [marker]))
-        }
-        each("^[ \\t]*(>[> \\t]*)[^\\r\\n]*") { found.append(.init(kind: .quote, range: $0.range, markers: [$0.range(at: 1)])) }
-        each("^[ \\t]*(?:[-*+]|[0-9]+[.)])[ \\t]+") { found.append(.init(kind: .list, range: $0.range, markers: [])) }
-        inline(.boldItalic, "(?<![\\\\*])(\\*\\*\\*)(?=[^\\s*])([^\\n]+?)(?<=\\S)(\\*\\*\\*)(?!\\*)")
-        inline(.bold, "(?<![\\\\*])(\\*\\*)(?=[^\\s*])([^\\n]+?)(?<=\\S)(\\*\\*)(?!\\*)")
-        inline(.bold, "(?<![\\\\\\w])(__)(?=[^\\s_])([^\\n]+?)(?<=\\S)(__)(?!\\w)")
-        inline(.italic, "(?<![\\\\*])(\\*)(?=[^\\s*])([^*\\n]+?)(?<=\\S)(\\*)(?!\\*)")
-        inline(.italic, "(?<![\\\\\\w])(_)(?=[^\\s_])([^_\\n]+?)(?<=\\S)(_)(?!\\w)")
-        inline(.strike, "(?<!\\\\)(~~)(?=\\S)([^\\n]+?)(?<=\\S)(~~)")
-        inline(.link, "(?<!!)(\\[\\[)([^\\]\\n]+)(\\]\\])")
-        inline(.link, "(?<!!)(\\[)([^\\[\\]\\n]+)(\\]\\([^)\\n]+\\))")
         return found
     }
 

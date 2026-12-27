@@ -118,11 +118,10 @@ struct NottsEditor: UIViewRepresentable {
         weak var view: EditorView?
         var imageKeys = Set<String>()
         private var overlays: [UIView] = []
-        private var boxes: [(range: NSRange, image: UIImageView)] = []
+        private var tasks: [NSRange] = []
         private var imageRanges: [(range: NSRange, image: UIImageView)] = []
         private var imageVersions: [String: ObjectIdentifier] = [:]
         private var rendering = false
-        private var activeLine = NSNotFound
         private let font = UIFont.systemFont(ofSize: 17)
         init(_ parent: NottsEditor) { self.parent = parent }
 
@@ -194,10 +193,6 @@ struct NottsEditor: UIViewRepresentable {
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !rendering else { return }
             parent.session.selection = textView.selectedRange
-            let text = textView.text as NSString
-            let position = min(text.length, textView.selectedRange.location)
-            let line = text.lineRange(for: NSRange(location: position, length: 0)).location
-            if !parent.sourceMode, textView.markedTextRange == nil, line != activeLine { render(textView) }
         }
         func textViewDidChange(_ textView: UITextView) {
             parent.session.selection = textView.selectedRange
@@ -205,35 +200,12 @@ struct NottsEditor: UIViewRepresentable {
             if textView.markedTextRange == nil { render(textView) }
         }
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText value: String) -> Bool {
-            if !parent.sourceMode, textView.markedTextRange == nil, value.isEmpty, range.length == 1,
-               let replacement = checklistBackspace(textView.text, range: range) {
-                parent.session.record(snapshot(textView)); replace(replacement); return false
-            }
             if !parent.sourceMode, textView.markedTextRange == nil, value == "\n", range.length == 0,
                let edit = Markdown.continueList(textView.text, at: range.location) {
                 parent.session.record(snapshot(textView)); replace(.init(text: edit.text, selection: edit.selection)); return false
             }
             parent.session.record(snapshot(textView))
             return true
-        }
-        private func checklistBackspace(_ text: String, range: NSRange) -> NottsEditingSession.Snapshot? {
-            let s = text as NSString
-            guard range.location < s.length else { return nil }
-            let line = s.lineRange(for: NSRange(location: range.location, length: 0))
-            let re = try! NSRegularExpression(pattern: "^[ \\t]*(?:[-*+] +)?\\[[ xX]\\] ?")
-            if s.character(at: range.location) == 10, range.location + 1 < s.length {
-                let nextLine = s.lineRange(for: NSRange(location: range.location + 1, length: 0))
-                let next = s.substring(with: nextLine)
-                if let match = re.firstMatch(in: next, range: NSRange(location: 0, length: (next as NSString).length)) {
-                    let cut = NSRange(location: range.location, length: 1 + match.range.length)
-                    return .init(text: s.replacingCharacters(in: cut, with: ""), selection: NSRange(location: cut.location, length: 0))
-                }
-            }
-            let part = s.substring(with: line)
-            guard let match = re.firstMatch(in: part, range: NSRange(location: 0, length: (part as NSString).length)) else { return nil }
-            let marker = NSRange(location: line.location + match.range.location, length: match.range.length)
-            guard range.location >= marker.location && range.location < NSMaxRange(marker) else { return nil }
-            return .init(text: s.replacingCharacters(in: marker, with: ""), selection: NSRange(location: marker.location, length: 0))
         }
         func imagesChanged(_ images: [String: UIImage]) -> Bool {
             images.mapValues { ObjectIdentifier($0) } != imageVersions
@@ -243,14 +215,13 @@ struct NottsEditor: UIViewRepresentable {
             rendering = true
             defer { rendering = false }
             overlays.forEach { $0.removeFromSuperview() }; overlays.removeAll()
-            boxes.removeAll(); imageRanges.removeAll()
+            tasks.removeAll(); imageRanges.removeAll()
             imageKeys = Set(parent.inlineImages.keys)
             imageVersions = parent.inlineImages.mapValues { ObjectIdentifier($0) }
             let text = textView.text ?? ""
             let source = text as NSString
             let full = NSRange(location: 0, length: source.length)
             let saved = Markdown.clamp(textView.selectedRange, length: source.length)
-            activeLine = source.lineRange(for: NSRange(location: saved.location, length: 0)).location
             let paragraph = NSMutableParagraphStyle(); paragraph.paragraphSpacing = 3.7
             let result = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph])
             func matches(_ pattern: String) -> [NSTextCheckingResult] {
@@ -258,15 +229,7 @@ struct NottsEditor: UIViewRepresentable {
                 return regex.matches(in: text, range: full)
             }
             if !parent.sourceMode {
-                func conceal(_ range: NSRange) {
-                    let line = source.lineRange(for: range)
-                    guard line.location != activeLine,
-                          saved.length == 0 || NSIntersectionRange(line, saved).length == 0 else {
-                        result.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: range); return
-                    }
-                    result.addAttributes([.foregroundColor: UIColor.clear, .font: UIFont.systemFont(ofSize: 0.01)], range: range)
-                }
-                // Adds to the font already there, so bold inside a heading keeps the heading's size.
+                // Adds to the font already there, so bold inside a quote stays italic too.
                 func add(_ traits: UIFontDescriptor.SymbolicTraits, _ range: NSRange) {
                     result.enumerateAttribute(.font, in: range) { value, part, _ in
                         let old = value as? UIFont ?? font
@@ -274,51 +237,27 @@ struct NottsEditor: UIViewRepresentable {
                         result.addAttribute(.font, value: UIFont(descriptor: descriptor, size: old.pointSize), range: part)
                     }
                 }
-                func indent(_ range: NSRange, by marker: NSRange) {
-                    let style = NSMutableParagraphStyle(); style.setParagraphStyle(paragraph)
-                    style.headIndent = (source.substring(with: marker) as NSString).size(withAttributes: [.font: font]).width
-                    result.addAttribute(.paragraphStyle, value: style, range: source.lineRange(for: range))
-                }
-                let spans = Markdown.spans(text)
-                for case let (span, .heading(level)) in spans.map({ ($0, $0.kind) }) {
-                    result.addAttribute(.font, value: UIFont.systemFont(ofSize: max(18, 28 - CGFloat(level - 1) * 2.5), weight: .bold), range: span.range)
-                }
-                for span in spans {
-                    switch span.kind {
-                    case .heading: break
+                func color(_ value: UIColor, _ range: NSRange) { result.addAttribute(.foregroundColor, value: value, range: range) }
+                for span in Markdown.spans(text) {
+                    switch span.style {
+                    case .markup: color(.secondaryLabel, span.range)
+                    case .heading: add(.traitBold, span.range); color(.systemOrange, span.range)
                     case .bold: add(.traitBold, span.range)
                     case .italic: add(.traitItalic, span.range)
-                    case .boldItalic: add([.traitBold, .traitItalic], span.range)
-                    case .strike: result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: span.range)
-                    case .code, .codeBlock:
-                        result.addAttributes([.font: UIFont.monospacedSystemFont(ofSize: 15.5, weight: .regular),
-                                              .backgroundColor: UIColor.secondarySystemBackground], range: span.range)
-                    case .quote:
-                        result.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: span.range)
-                        indent(span.range, by: span.markers[0])
-                    case .list:
-                        result.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: span.range)
-                        indent(span.range, by: span.range)
-                    case .link: result.addAttribute(.foregroundColor, value: UIColor.link, range: span.range)
-                    }
-                }
-                for span in spans {
-                    if span.kind == .quote { continue }
-                    span.markers.forEach { conceal($0) }
-                }
-                for match in matches("^[ \\t]*(?:[-*+] +)?\\[([ xX])\\] ?") {
-                    let checked = source.substring(with: match.range(at: 1)) != " "
-                    let item = UIImageView(image: UIImage(systemName: checked ? "checkmark.square.fill" : "square"))
-                    item.tintColor = checked ? UIColor.systemOrange : UIColor.label
-                    item.contentMode = .scaleAspectFit; item.isUserInteractionEnabled = false
-                    textView.addSubview(item); overlays.append(item); boxes.append((match.range, item))
-                    result.addAttribute(.foregroundColor, value: UIColor.clear, range: match.range)
-                    if checked {
-                        let line = source.lineRange(for: match.range)
-                        let start = NSMaxRange(match.range)
-                        if NSMaxRange(line) > start {
-                            result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: NSRange(location: start, length: NSMaxRange(line) - start))
-                        }
+                    case .strike:
+                        result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: span.range)
+                        color(.secondaryLabel, span.range)
+                    case .link: color(.link, span.range)
+                    case .code: result.addAttribute(.font, value: UIFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular), range: span.range)
+                    case .shaded: result.addAttribute(.backgroundColor, value: UIColor.secondarySystemBackground, range: span.range)
+                    case .task:
+                        result.addAttribute(.font, value: UIFont.monospacedSystemFont(ofSize: 20, weight: .bold), range: span.range)
+                        color(.link, span.range)
+                        tasks.append(span.range)
+                    case .indent:
+                        let style = NSMutableParagraphStyle(); style.setParagraphStyle(paragraph)
+                        style.headIndent = (source.substring(with: span.range) as NSString).size(withAttributes: [.font: font]).width
+                        result.addAttribute(.paragraphStyle, value: style, range: source.lineRange(for: span.range))
                     }
                 }
                 for pattern in ["!\\[\\[([^\\]\\n]+)\\]\\]", "!\\[[^\\]\\n]*\\]\\(([^)\\n]+)\\)"] {
@@ -343,36 +282,36 @@ struct NottsEditor: UIViewRepresentable {
             textView.typingAttributes = [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph]
             layoutOverlays()
         }
+        private func rect(_ range: NSRange, in view: UITextView) -> CGRect {
+            let glyphs = view.layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            return view.layoutManager.boundingRect(forGlyphRange: glyphs, in: view.textContainer)
+                .offsetBy(dx: view.textContainerInset.left, dy: view.textContainerInset.top)
+        }
         func layoutOverlays() {
-            guard let view else { return }
-            let manager = view.layoutManager, container = view.textContainer
-            manager.ensureLayout(for: container)
-            func rect(_ range: NSRange) -> CGRect {
-                let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-                return manager.boundingRect(forGlyphRange: glyphs, in: container)
-                    .offsetBy(dx: view.textContainerInset.left, dy: view.textContainerInset.top)
-            }
-            for box in boxes {
-                let bounds = rect(box.range)
-                box.image.frame = CGRect(x: bounds.minX, y: bounds.midY - 9, width: 18, height: 18)
-            }
+            guard let view, !imageRanges.isEmpty else { return }
+            view.layoutManager.ensureLayout(for: view.textContainer)
             for item in imageRanges {
-                let bounds = rect(item.range)
+                let bounds = rect(item.range, in: view)
                 let width = max(0, view.bounds.width - view.textContainerInset.left - view.textContainerInset.right - 10)
                 item.image.frame = CGRect(x: view.textContainerInset.left + 5, y: bounds.maxY + 4, width: width, height: 136)
             }
         }
+        /// The checkbox under a touch. Touch areas of neighbouring lines overlap, so the nearest one wins.
+        private func task(at point: CGPoint) -> NSRange? {
+            guard let view else { return nil }
+            return tasks.map { ($0, rect($0, in: view)) }
+                .filter { $0.1.insetBy(dx: -4, dy: -10).contains(point) }
+                .min { abs($0.1.midY - point.y) < abs($1.1.midY - point.y) }?.0
+        }
         @objc func tapped(_ gesture: UITapGestureRecognizer) {
-            guard let view, !parent.sourceMode,
-                  let box = boxes.first(where: { $0.image.frame.insetBy(dx: -12, dy: -10).contains(gesture.location(in: view)) }),
-                  let edit = Markdown.checklistEdit(view.text, at: box.range.location) else { return }
+            guard let view, let box = task(at: gesture.location(in: view)),
+                  let edit = Markdown.checklistEdit(view.text, at: box.location) else { return }
             let selection = view.selectedRange
             parent.session.record(snapshot(view))
             replace(.init(text: edit.text, selection: selection))
         }
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let view else { return false }
-            return boxes.contains { $0.image.frame.insetBy(dx: -12, dy: -10).contains(gestureRecognizer.location(in: view)) }
+            task(at: gestureRecognizer.location(in: view)) != nil
         }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
     }

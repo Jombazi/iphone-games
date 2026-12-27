@@ -7,7 +7,7 @@ import Security
 
 @main struct NottsApp: App {
     @StateObject private var model = NotesModel()
-    var body: some Scene { WindowGroup { EditorScreen().environmentObject(model) } }
+    var body: some Scene { WindowGroup { EditorScreen().environmentObject(model).preferredColorScheme(.dark) } }
 }
 
 @MainActor final class NotesModel: ObservableObject {
@@ -296,10 +296,10 @@ struct EditorScreen: View {
     }
     private func openLibrary() { libraryVisible = true; showLibrary = true }
     private func closeLibrary() { restoreKeyboard = true; showLibrary = false }
-    private func librarySettled(_ open: Bool, _ keyboard: Bool) {
+    private func librarySettled(_ open: Bool) {
         libraryVisible = open
         guard !open else { return }
-        if keyboard || restoreKeyboard { focused = true }
+        if restoreKeyboard { focused = true }
         restoreKeyboard = false
     }
     private func addAttachments(_ items: [NottsAttachment]) {

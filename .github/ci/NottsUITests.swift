@@ -85,4 +85,17 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(value.contains("1. One\n2. Two\n"), value)
         sleep(1); shot("formatting")
     }
+    /// Settings must show the card and colour circles, like LivePin, and never a list of names.
+    @MainActor func testLiveCardSettings() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests", "-demoSettings"]
+        app.launch()
+        let link = app.buttons["Live card"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        link.tap()
+        XCTAssertTrue(app.buttons["Larger text"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.segmentedControls.buttons["Center"].exists)
+        XCTAssertFalse(app.staticTexts["Theme"].exists)
+        sleep(1); shot("live-card")
+    }
 }
