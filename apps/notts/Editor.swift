@@ -82,6 +82,11 @@ struct NottsEditor: UIViewRepresentable {
         }
     }
 
+    /// Lies over the text at the end of a line with code. The note itself doesn't contain it.
+    final class CopyButton: UIButton {
+        var codes: [NSRange] = []
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> EditorView {
         let coordinator = context.coordinator
@@ -104,7 +109,7 @@ struct NottsEditor: UIViewRepresentable {
         view.delegate = coordinator
         coordinator.storage.delegate = coordinator
         coordinator.connectSession()
-        view.onLayout = { [weak coordinator] in coordinator?.layoutChanged() }
+        view.onLayout = { [weak coordinator] in coordinator?.layoutChanged(); coordinator?.placeCopyButtons() }
         view.inputAccessoryView = coordinator.makeBar()
         let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.delegate = coordinator; tap.cancelsTouchesInView = true; view.addGestureRecognizer(tap)
@@ -166,6 +171,10 @@ struct NottsEditor: UIViewRepresentable {
         /// Letters typed one after the other are undone together.
         private var lastTyped: (end: Int, at: Date)?
         private var lastCaret = 0
+        private var copyButtons: [CopyButton] = []
+        private var copyNames: [String] = []
+        /// Kept free of text at the end of a line with a copy button.
+        private static let copyRoom: CGFloat = 34
         init(_ parent: NottsEditor) { self.parent = parent }
 
         func configureInput(_ view: UITextView) {
@@ -223,6 +232,7 @@ struct NottsEditor: UIViewRepresentable {
             markdown = parent.sourceMode ? storage.string : RichText.markdown(read(NSRange(location: 0, length: storage.length)))
             parent.session.selection = view?.selectedRange ?? parent.session.selection
             parent.text = markdown
+            view?.setNeedsLayout()
         }
         private func select(_ range: NSRange) {
             guard let view else { return }
@@ -545,7 +555,7 @@ struct NottsEditor: UIViewRepresentable {
             else if item == .hide { view?.resignFirstResponder() }
         }
         private func formatMenu() -> UIMenu {
-            let items: [BarButton] = [.italic, .strike, .code, .quote, .link, .note, .bullet, .numbered]
+            let items: [BarButton] = [.bold, .italic, .strike, .code, .quote, .link, .note, .bullet, .numbered]
             return UIMenu(children: items.map { item in
                 UIAction(title: item.title, image: UIImage(systemName: item.icon)) { [weak self] _ in self?.press(item) }
             })
@@ -682,6 +692,7 @@ struct NottsEditor: UIViewRepresentable {
             style(NSRange(location: 0, length: storage.length))
             working = false
             applyTyping()
+            view?.setNeedsLayout()
         }
         /// The first line is the title, as in Apple's Notes and in Drafts.
         private func isTitle(_ line: NSRange) -> Bool { line.location == 0 && !parent.sourceMode && block(at: 0) == nil }
@@ -692,12 +703,13 @@ struct NottsEditor: UIViewRepresentable {
             guard line.location > 0 else { return false }
             return (storage.attribute(.paragraphStyle, at: line.location - 1, effectiveRange: nil) as? NSParagraphStyle)?.baseWritingDirection == .rightToLeft
         }
-        private func paragraph(indent: CGFloat, fromRight: Bool) -> NSParagraphStyle {
+        private func paragraph(indent: CGFloat, fromRight: Bool, copies: Bool = false) -> NSParagraphStyle {
             let paragraph = NSMutableParagraphStyle()
             paragraph.baseWritingDirection = fromRight ? .rightToLeft : .leftToRight
             paragraph.alignment = fromRight ? .right : .left
             paragraph.lineSpacing = parent.style.lineSpacing
             paragraph.headIndent = indent
+            if copies { paragraph.tailIndent = -Self.copyRoom }
             return paragraph
         }
         private func look(marks: [String], code: Bool, kinds: [RichText.Kind], title: Bool) -> [NSAttributedString.Key: Any] {
@@ -763,7 +775,8 @@ struct NottsEditor: UIViewRepresentable {
             }
             // Wrapped lines start under the text, not under the box or number.
             let indent = start.indent > 0 ? storage.attributedSubstring(from: NSRange(location: line.location, length: start.indent)).size().width : 0
-            storage.addAttribute(.paragraphStyle, value: paragraph(indent: ceil(indent), fromRight: fromRight), range: whole)
+            let copies = !parent.sourceMode && (block(at: line.location) != nil || !inlineCodes(in: line).isEmpty)
+            storage.addAttribute(.paragraphStyle, value: paragraph(indent: ceil(indent), fromRight: fromRight, copies: copies), range: whole)
         }
         private func attachment(_ raw: String, title: Bool, fromRight: Bool) -> NSTextAttachment {
             let key = (title ? "1" : "0") + (fromRight ? "1" : "0") + raw
@@ -804,6 +817,108 @@ struct NottsEditor: UIViewRepresentable {
                 self.restyle()
             }
         }
+
+        // MARK: Copy buttons
+
+        private func inlineCodes(in line: NSRange) -> [NSRange] {
+            var found: [NSRange] = []
+            storage.enumerateAttribute(.nottsMarks, in: line) { value, part, _ in
+                guard let marks = value as? [String], marks.contains(where: RichText.isCode) else { return }
+                // Code that is partly bold comes in pieces.
+                if let last = found.last, NSMaxRange(last) == part.location { found[found.count - 1] = NSUnionRange(last, part) } else { found.append(part) }
+            }
+            return found
+        }
+        /// The code in the lines a range touches, and the character each button stands next to.
+        private func copyPlaces(in range: NSRange) -> [(codes: [NSRange], beside: Int)] {
+            var found: [(codes: [NSRange], beside: Int)] = [], at = lineRange(at: range.location).location
+            while at < storage.length, at <= NSMaxRange(range) {
+                if block(at: at) != nil {
+                    var whole = NSRange()
+                    _ = storage.attribute(.nottsBlock, at: at, longestEffectiveRange: &whole, in: NSRange(location: 0, length: storage.length))
+                    found.append(([whole], whole.location))
+                    at = NSMaxRange(whole)
+                } else {
+                    let line = lineRange(at: at), codes = inlineCodes(in: line)
+                    if !codes.isEmpty { found.append((codes, NSMaxRange(line) - 1)) }
+                    at = NSMaxRange(line) + 1
+                }
+            }
+            return found
+        }
+        /// Runs with every layout, so also while scrolling. Only lines on screen get a button.
+        func placeCopyButtons() {
+            guard let view, !working else { return }
+            let layout = view.layoutManager, inset = view.textContainerInset
+            var places: [(codes: [NSRange], beside: Int)] = []
+            if !parent.sourceMode, storage.length > 0, width > 0 {
+                let seen = layout.glyphRange(forBoundingRect: view.bounds.offsetBy(dx: -inset.left, dy: -inset.top), in: view.textContainer)
+                places = copyPlaces(in: layout.characterRange(forGlyphRange: seen, actualGlyphRange: nil))
+            }
+            while copyButtons.count < places.count {
+                let button = makeCopyButton()
+                copyButtons.append(button)
+                view.addSubview(button)
+            }
+            for (button, place) in zip(copyButtons, places) {
+                button.codes = place.codes
+                button.showsMenuAsPrimaryAction = place.codes.count > 1
+                let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: place.beside), effectiveRange: nil)
+                let style = storage.attribute(.paragraphStyle, at: place.beside, effectiveRange: nil) as? NSParagraphStyle
+                let edge = view.textContainer.lineFragmentPadding, height = max(30, line.height)
+                let left = style?.baseWritingDirection == .rightToLeft ? inset.left + edge - 10 : view.bounds.width - inset.right - edge - Self.copyRoom
+                let frame = CGRect(x: left, y: inset.top + line.midY - parent.style.lineSpacing / 2 - height / 2, width: Self.copyRoom + 10, height: height)
+                if button.frame != frame { button.frame = frame }
+            }
+            for (index, button) in copyButtons.enumerated() where button.isHidden != (index >= places.count) { button.isHidden = index >= places.count }
+            nameCopyButtons(places.flatMap(\.codes))
+        }
+        private func makeCopyButton() -> CopyButton {
+            let button = CopyButton(type: .system)
+            button.setImage(UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14)), for: .normal)
+            button.tintColor = Theme.markup
+            button.addAction(UIAction { [weak self, weak button] _ in
+                guard let self, let button, button.codes.count == 1 else { return }
+                self.copy(button.codes[0], above: button.frame)
+            }, for: .touchUpInside)
+            // A line with several pieces of code asks which one.
+            button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self, weak button] done in
+                guard let self, let button else { done([]); return }
+                done(button.codes.map { code in
+                    UIAction(title: self.words(of: code)) { [weak self, weak button] _ in
+                        if let self, let button { self.copy(code, above: button.frame) }
+                    }
+                })
+            }])
+            return button
+        }
+        /// VoiceOver sees the note as one element, without the buttons in it. It offers them as actions.
+        private func nameCopyButtons(_ codes: [NSRange]) {
+            // The start of the code is enough for a name; long blocks are not read again with every scroll step.
+            let starts = codes.map { words(of: NSRange(location: $0.location, length: min($0.length, 60))) }
+            let names = zip(codes, starts).map { "\($0.location) \($0.length) \($1)" }
+            guard names != copyNames else { return }
+            copyNames = names
+            view?.accessibilityCustomActions = zip(codes, starts).map { code, start in
+                UIAccessibilityCustomAction(name: "Copy " + start) { [weak self] _ in
+                    guard let self else { return false }
+                    self.copy(code, above: self.rect(code.location))
+                    return true
+                }
+            }
+        }
+        private func words(of code: NSRange) -> String {
+            guard NSMaxRange(code) <= storage.length else { return "" }
+            let text = RichText.plain(read(code))
+            return text.hasSuffix("\n") ? String(text.dropLast()) : text
+        }
+        private func copy(_ code: NSRange, above place: CGRect) {
+            let text = words(of: code)
+            guard !text.isEmpty else { return }
+            UIPasteboard.general.string = text
+            showCopied(above: place)
+        }
+
         // MARK: Touches
 
         private func rect(_ index: Int) -> CGRect {
@@ -850,8 +965,7 @@ struct NottsEditor: UIViewRepresentable {
                 let isAddress = reference.contains("://") || reference.hasPrefix("mailto:") || reference.hasPrefix("tel:")
                 if isAddress, let url = URL(string: reference) { UIApplication.shared.open(url) } else { parent.onOpen(reference) }
             case .copy(let range):
-                UIPasteboard.general.string = RichText.plain(read(range))
-                showCopied(above: rect(range.location))
+                copy(range, above: rect(range.location))
             case nil: break
             }
         }

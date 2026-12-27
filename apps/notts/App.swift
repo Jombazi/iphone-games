@@ -62,6 +62,12 @@ import Security
             Prefs.reset()
             UserDefaults.standard.removeObject(forKey: "sourceMode")
             if ProcessInfo.processInfo.arguments.contains("-nottsSamples") { addSamples() }
+            if ProcessInfo.processInfo.arguments.contains("-nottsCode") {
+                pending = Task {
+                    try? await store.save(VaultNote(path: "Commands.md", text: "Commands\n```sh\nls -la\ncd /opt\n```\nUse `git pull` then `git push`\nكلمة السر `abc 123`\nA longer line that goes on to the next one and ends with `docker compose up -d`\nEnd"))
+                    notes = (try? await store.notes()) ?? []
+                }
+            }
             return
         }
         #endif

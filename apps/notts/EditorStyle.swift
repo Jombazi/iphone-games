@@ -80,7 +80,7 @@ struct EditorStyle: Equatable {
 enum BarButton: String, CaseIterable {
     case paste, checklist, bold, format, attach, italic, strike, code, quote, link, note, bullet, numbered, hide
 
-    static let standard: [BarButton] = [.paste, .checklist, .bold, .format, .attach]
+    static let standard: [BarButton] = [.paste, .checklist, .format, .attach]
     static func stored(_ value: String) -> [BarButton] { value.split(separator: ",").compactMap { BarButton(rawValue: String($0)) } }
     static func store(_ buttons: [BarButton]) -> String { buttons.map(\.rawValue).joined(separator: ",") }
 

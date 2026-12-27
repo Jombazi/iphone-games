@@ -100,8 +100,8 @@ final class NottsUITests: XCTestCase {
         }
         let bar = app.navigationBars.firstMatch.frame
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 38, dy: bar.maxY + 24)).doubleTap(); sleep(1)
-        touch(app.buttons["Bold"].firstMatch); sleep(1)
-        XCTAssertEqual(editor.value as? String, "milk")
+        XCTAssertFalse(app.buttons["Bold"].exists)
+        pick("Bold")
         pick("Italic")
         pick("Strikethrough")
         shot("format-buttons")
@@ -341,6 +341,55 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         sleep(1); touch(app.buttons["Paste"].firstMatch); sleep(1)
         XCTAssertEqual(markdown(app, editor), "Router\n`abc 12345`\nEndabc 12345")
+    }
+    /// The copy button at the end of the line works while typing and while reading, and never touches the note or the keyboard.
+    @MainActor func testCopyButtonAtTheEndOfTheLine() throws {
+        let (app, editor) = launch(typing: "Router\n`abc 12345`\nEnd")
+        let shown = "Router\nabc 12345\nEnd", copied = app.staticTexts["Copied"], bar = app.navigationBars.firstMatch.frame
+        let button = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: bar.maxX - 35, dy: bar.maxY + 58))
+        sleep(1); button.tap()
+        XCTAssertTrue(copied.waitForExistence(timeout: 2))
+        shot("copy-button-typing")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(editor.value as? String, shown)
+        // The caret is still where it was.
+        touch(app.buttons["Paste"].firstMatch); sleep(1)
+        XCTAssertEqual(markdown(app, editor), "Router\n`abc 12345`\nEndabc 12345")
+        app.buttons["library.open"].tap()
+        let library = app.navigationBars["Notes"]
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        sleep(1); library.buttons["Done"].tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5)); sleep(1)
+        XCTAssertFalse(copied.exists)
+        button.tap()
+        XCTAssertTrue(copied.waitForExistence(timeout: 2))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+    }
+    /// A block is copied whole, and a line with two pieces of code asks which one.
+    @MainActor func testCopyButtonsOnBlocksAndSharedLines() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests", "-nottsCode"]
+        app.launch()
+        let editor = app.textViews.firstMatch, library = app.navigationBars["Notes"], note = row(app, "Commands"), copied = app.staticTexts["Copied"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        sleep(1); note.tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5)); sleep(1); shot("copy-buttons")
+        let bar = app.navigationBars.firstMatch.frame, corner = app.coordinate(withNormalizedOffset: .zero)
+        corner.withOffset(CGVector(dx: bar.maxX - 35, dy: bar.maxY + 58)).tap()
+        XCTAssertTrue(copied.waitForExistence(timeout: 2))
+        tapBelowText(editor)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Paste"].firstMatch); sleep(1)
+        corner.withOffset(CGVector(dx: bar.maxX - 35, dy: bar.maxY + 103)).tap()
+        let push = app.buttons["git push"].firstMatch
+        XCTAssertTrue(push.waitForExistence(timeout: 5))
+        sleep(1); shot("copy-choices"); touch(push); sleep(1)
+        touch(app.buttons["Paste"].firstMatch); sleep(1)
+        let text = markdown(app, editor)
+        XCTAssertTrue(text.hasPrefix("Commands\n```sh\nls -la\ncd /opt\n```\nUse `git pull` then `git push`\n"), text)
+        XCTAssertTrue(text.hasSuffix("\nEndls -la\ncd /optgit push"), text)
     }
     /// Return after the title goes on in ordinary text, and joining the lines makes it title again.
     @MainActor func testTitleLineWhileTyping() throws {
