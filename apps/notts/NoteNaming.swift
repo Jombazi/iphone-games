@@ -5,14 +5,18 @@ enum NoteNaming {
         guard let line = text.components(separatedBy: .newlines).first(where: {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }) else { return nil }
+        let value = clean(line)
+        return value.isEmpty ? nil : value
+    }
+
+    private static func clean(_ line: String) -> String {
         var value = line.trimmingCharacters(in: .whitespacesAndNewlines)
         // Remove structural Markdown prefixes, not the user's stored text.
         let pattern = #"^(?:(?:#{1,6}|>|[-+*]|[0-9]+[.)])(?:\s+|$)|\[[ xX]\]\s*)+"#
         if let range = value.range(of: pattern, options: .regularExpression) {
             value.removeSubrange(range)
         }
-        value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? nil : value
+        return value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func display(_ note: VaultNote) -> String {
@@ -20,6 +24,30 @@ enum NoteNaming {
         let stem = (filename as NSString).deletingPathExtension
         guard UUID(uuidString: stem) != nil else { return stem }
         return firstLine(note.text) ?? stem
+    }
+
+    /// The text after the title, joined for the one-line preview in the list.
+    static func preview(_ note: VaultNote) -> String {
+        var lines: [String] = []
+        note.text.enumerateLines { line, stop in
+            let value = clean(line)
+            if !value.isEmpty { lines.append(value) }
+            stop = lines.count == 6
+        }
+        let title = display(note)
+        if let first = lines.first, first == title || fileStem(first) == title { lines.removeFirst() }
+        return lines.joined(separator: " ")
+            .replacingOccurrences(of: #"!?\[\[(?:[^\]|]*\|)?([^\]]*)\]\]"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: "**", with: "")
+    }
+
+    /// Time today, weekday this week, then the date.
+    static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        if (1..<7).contains(days) { return date.formatted(.dateTime.weekday(.abbreviated)) }
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) { return date.formatted(.dateTime.day().month(.abbreviated)) }
+        return date.formatted(.dateTime.day().month(.abbreviated).year())
     }
 
     static func fileStem(_ text: String) -> String? {

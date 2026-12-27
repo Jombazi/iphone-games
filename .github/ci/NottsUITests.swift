@@ -11,7 +11,7 @@ final class NottsUITests: XCTestCase {
         editor.typeText("Travel notes\nBring a map")
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.43)).press(forDuration: 0.03, thenDragTo: editor.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.43)))
         XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Travel notes"].exists)
+        XCTAssertTrue(row(app, "Travel notes").exists)
         app.navigationBars["Notes"].buttons["Done"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         editor.typeText("!")
@@ -63,7 +63,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "Travel notes")
         drag(0.2, 0.85, 1200)
         XCTAssertTrue(library.waitForExistence(timeout: 3))
-        app.buttons["Travel notes"].firstMatch.tap()
+        row(app, "Travel notes").tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(library.exists)
     }
@@ -85,52 +85,160 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(value.contains("1. One\n2. Two\n"), value)
         sleep(1); shot("formatting")
     }
-    /// Settings must show the card and colour circles, like LivePin, and never a list of names.
-    @MainActor func testLiveCardSettings() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["-nottsUITests", "-demoSettings"]
-        app.launch()
-        let link = app.buttons["Live card"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 8))
-        link.tap()
-        XCTAssertTrue(app.buttons["Larger text"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.segmentedControls.buttons["Center"].exists)
-        XCTAssertFalse(app.staticTexts["Theme"].exists)
-        sleep(1); shot("live-card")
-        XCTAssertFalse(app.keyboards.firstMatch.exists)
+    /// Row labels also carry the date and preview.
+    @MainActor private func rows(_ app: XCUIApplication, _ title: String) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ","))
     }
-    /// Settings opened while typing: the keyboard goes away, then comes back with the text and caret.
-    @MainActor func testSettingsFromMenuHidesTheKeyboard() throws {
+    @MainActor private func row(_ app: XCUIApplication, _ title: String) -> XCUIElement { rows(app, title).firstMatch }
+    /// A real touch at the button's position: XCTest calls some toolbar items "not hittable" and refuses element taps.
+    @MainActor private func touch(_ element: XCUIElement) { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+    @MainActor private func launch(_ arguments: [String] = [], typing text: String) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
-        app.launchArguments = ["-nottsUITests"]
+        app.launchArguments = ["-nottsUITests"] + arguments
         app.launch()
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        editor.typeText("Travel notes")
-        // Real touches at the buttons' positions: XCTest calls this toolbar menu "not hittable" and refuses element taps.
-        func touch(_ element: XCUIElement) { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-        touch(app.buttons["More"].firstMatch)
-        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5))
-        sleep(1); shot("menu")
+        editor.typeText(text)
+        return (app, editor)
+    }
+    /// Settings sits under the list, shows the card and colour circles, and never a list of theme names.
+    @MainActor func testSettingsFromLibrary() throws {
+        let (app, editor) = launch(typing: "Travel notes\nBring a map")
+        app.buttons["library.open"].tap()
+        let library = app.navigationBars["Notes"]
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Live pins"].isEnabled)
         touch(app.buttons["Settings"].firstMatch)
-        let link = app.buttons["Live card"].firstMatch
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        sleep(2)
-        XCTAssertFalse(app.keyboards.firstMatch.exists)
-        link.tap()
-        XCTAssertTrue(app.buttons["Larger text"].waitForExistence(timeout: 5))
-        sleep(2); shot("live-card-from-menu")
-        XCTAssertFalse(app.keyboards.firstMatch.exists)
-        app.navigationBars["Live card"].buttons.firstMatch.tap()
         let settings = app.navigationBars["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        sleep(1)
-        // Swiped away rather than Done, which also saves to the keychain and needs a signed app.
+        sleep(1); shot("settings")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        app.swipeUp()
+        XCTAssertTrue(app.buttons["Larger text"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.segmentedControls.buttons["Center"].exists)
+        XCTAssertFalse(app.staticTexts["Theme"].exists)
+        sleep(1); shot("live-card")
+        settings.buttons["Done"].tap()
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        library.buttons["Done"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("!")
+        XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
+    }
+    /// Swiping Settings away must keep what was typed, like Done.
+    @MainActor func testSwipingSettingsAwaySavesTheAddress() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demoSettings"]
+        app.launch()
+        let settings = app.navigationBars["Settings"], address = app.textFields["Address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        address.tap(); address.typeText("notes.invalid")
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        app.terminate(); app.launch()
+        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        XCTAssertTrue((address.value as? String ?? "").contains("notes.invalid"))
+    }
+    /// The menu holds only this note's actions. Rename gives the keyboard back; Delete asks first.
+    @MainActor func testNoteMenu() throws {
+        let (app, editor) = launch(typing: "Travel notes\nBring a map")
+        touch(app.buttons["More"].firstMatch)
+        XCTAssertTrue(app.buttons["Rename"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Settings"].exists)
+        sleep(1); shot("menu")
+        touch(app.buttons["Rename"].firstMatch)
+        XCTAssertTrue(app.alerts["Rename"].waitForExistence(timeout: 5))
+        app.alerts["Rename"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.alerts["Rename"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.typeText("!")
-        XCTAssertEqual(editor.value as? String, "Travel notes!")
+        XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
+        touch(app.buttons["More"].firstMatch)
+        XCTAssertTrue(app.buttons["Favorite"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Favorite"].firstMatch); sleep(1)
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(app.buttons["Favorites"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Recents"].exists)
+        XCTAssertEqual(rows(app, "Travel notes").count, 1)
+        sleep(1); shot("favorite")
+        app.navigationBars["Notes"].buttons["Done"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        func askToDelete() {
+            touch(app.buttons["More"].firstMatch)
+            XCTAssertTrue(app.buttons["Delete"].firstMatch.waitForExistence(timeout: 5))
+            sleep(1); touch(app.buttons["Delete"].firstMatch)
+            XCTAssertTrue(app.alerts["Delete note?"].waitForExistence(timeout: 5))
+        }
+        askToDelete()
+        app.alerts["Delete note?"].buttons["Cancel"].tap(); sleep(1)
+        XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
+        askToDelete()
+        app.alerts["Delete note?"].buttons["Delete"].tap(); sleep(2)
+        XCTAssertEqual(editor.value as? String ?? "", "")
+    }
+    @MainActor func testNewNoteSearchAndKeyboardBar() throws {
+        let (app, editor) = launch(typing: "Milk")
+        touch(app.buttons["Checklist"].firstMatch)
+        XCTAssertEqual(editor.value as? String, "- [ ] Milk")
+        touch(app.navigationBars.firstMatch.buttons["New note"]); sleep(1)
+        XCTAssertEqual(editor.value as? String ?? "", "")
+        editor.typeText("Router\nHallway")
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Router").waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Milk").exists)
+        sleep(1); shot("notes")
+        app.navigationBars["Notes"].buttons["Search"].tap()
+        XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("hall"); sleep(1)
+        XCTAssertTrue(row(app, "Router").exists)
+        XCTAssertFalse(row(app, "Milk").exists)
+        shot("search")
+        row(app, "Router").tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Router\nHallway")
+    }
+    /// Pin and Unpin share a row; one tap must press only one of them. This simulator app has no Live Activities, so Pin reports an error.
+    @MainActor func testPinButtonsAreSeparate() throws {
+        let (app, _) = launch(typing: "Travel notes")
+        touch(app.buttons["More"].firstMatch)
+        XCTAssertTrue(app.buttons["Pin"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Pin"].firstMatch); sleep(2)
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        touch(app.buttons["Live pins"].firstMatch)
+        let ok = app.alerts.buttons["OK"], pins = app.navigationBars["Live pins"]
+        if ok.waitForExistence(timeout: 5) { ok.tap() }
+        XCTAssertTrue(pins.waitForExistence(timeout: 5))
+        let unpin = app.buttons["Unpin"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        sleep(1); shot("pins")
+        if app.buttons["Pin"].firstMatch.exists {
+            app.buttons["Pin"].firstMatch.tap()
+            if ok.waitForExistence(timeout: 5) { ok.tap() }
+            sleep(1)
+            XCTAssertTrue(unpin.exists)
+        }
+        unpin.tap()
+        XCTAssertTrue(unpin.waitForNonExistence(timeout: 5))
+        pins.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+    }
+    /// Slows the slide down while CI photographs the screen, to show what is on the panel halfway and that a tap slides it.
+    @MainActor func testSlideIsPhotographed() throws {
+        let (app, _) = launch(["-slowPanels"], typing: "Travel notes\nBring a map")
+        let marker = URL(fileURLWithPath: "/tmp/notts-shots/slide.on")
+        try Data().write(to: marker)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        app.buttons["library.open"].tap()
+        let library = app.navigationBars["Notes"]
+        XCTAssertTrue(library.waitForExistence(timeout: 15))
+        sleep(2)
+        library.buttons["Done"].tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 15))
+        sleep(2)
     }
     @MainActor func testCheckboxTapChangesTheNote() throws {
         let app = XCUIApplication()

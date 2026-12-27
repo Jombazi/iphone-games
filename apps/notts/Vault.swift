@@ -15,11 +15,15 @@ struct VaultNote: Codable, Identifiable, Equatable {
     var id: UUID
     var path: String
     var text: String
-    init(id: UUID = UUID(), path: String, text: String) {
+    /// Only for display. Left out of ==, so a new date alone never counts as an edit to upload.
+    var modified: Date?
+    init(id: UUID = UUID(), path: String, text: String, modified: Date? = nil) {
         self.id = id
         self.path = path
         self.text = text
+        self.modified = modified
     }
+    static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.path == b.path && a.text == b.text }
 }
 
 enum VaultError: Error {
@@ -109,6 +113,7 @@ actor VaultStore {
     }
 
     func save(_ note: VaultNote) throws {
+        var note = note
         guard validPath(note.path, markdown: true) else { throw VaultError.invalidPath }
         var state = try load()
         let key = NoteNaming.pathKey(note.path)
@@ -123,13 +128,17 @@ actor VaultStore {
         if let i = state.notes.firstIndex(where: { $0.note.id == note.id }) {
             let old = state.notes[i]
             if old.note == note { return }
+            note.modified = old.note.text == note.text ? old.note.modified : Date()
             if old.note.path != note.path {
                 if let etag = old.etag { state.deletions.append(Deletion(path: old.note.path, etag: etag)) }
                 state.notes[i] = NoteRecord(note: note, etag: nil, dirty: true)
             } else {
                 state.notes[i] = NoteRecord(note: note, etag: old.etag, dirty: true, pendingCaptureTitle: old.pendingCaptureTitle)
             }
-        } else { state.notes.append(NoteRecord(note: note, etag: nil, dirty: true)) }
+        } else {
+            note.modified = note.modified ?? Date()
+            state.notes.append(NoteRecord(note: note, etag: nil, dirty: true))
+        }
         try persist(state)
     }
 
@@ -141,6 +150,8 @@ actor VaultStore {
         guard !state.notes.contains(where: { $0.note.id == note.id || NoteNaming.pathKey($0.note.path) == key }),
               !state.attachments.contains(where: { NoteNaming.pathKey($0.path) == key }),
               !state.deletions.contains(where: { NoteNaming.pathKey($0.path) == key }) else { throw VaultError.duplicatePath }
+        var note = note
+        note.modified = note.modified ?? Date()
         state.notes.append(NoteRecord(note: note, etag: nil, dirty: true, pendingCaptureTitle: true))
         try persist(state)
     }
@@ -257,6 +268,7 @@ actor VaultStore {
             } else { matched = nil }
             try finishWrite(pending, etag: matched)
         }
+        try updateDates(listing.compactMapValues(\.modified))
         for item in listing.values where !item.collection {
             guard let etag = item.etag else { throw VaultError.missingETag }
             var state = try load()
@@ -283,12 +295,12 @@ actor VaultStore {
                         state.notes[i].etag = nil
                         state.notes[i].pendingCaptureTitle = nil
                         state.notes[i].revision = UUID()
-                        state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text), etag: etag, dirty: false))
+                        state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text, modified: item.modified), etag: etag, dirty: false))
                     } else {
-                        state.notes[i].note.text = text; state.notes[i].etag = etag; state.notes[i].revision = UUID()
+                        state.notes[i].note.text = text; state.notes[i].note.modified = item.modified; state.notes[i].etag = etag; state.notes[i].revision = UUID()
                         state.notes[i].pendingCaptureTitle = nil
                     }
-                } else { state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text), etag: etag, dirty: false)) }
+                } else { state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text, modified: item.modified), etag: etag, dirty: false)) }
                 try persist(state)
             } else {
                 let existing = state.attachments.first(where: { $0.path == item.path })
@@ -391,6 +403,18 @@ actor VaultStore {
         }
     }
 
+    /// Server dates for notes without a local edit waiting; an unsynced edit is newer than the server's date.
+    func updateDates(_ dates: [String: Date]) throws {
+        var state = try load()
+        var changed = false
+        for i in state.notes.indices where !state.notes[i].dirty {
+            guard let date = dates[state.notes[i].note.path], date != state.notes[i].note.modified else { continue }
+            state.notes[i].note.modified = date
+            changed = true
+        }
+        if changed { try persist(state) }
+    }
+
     private func finishWrite(_ record: NoteRecord, etag: String?) throws {
         var state = try load()
         if let etag {
@@ -440,6 +464,7 @@ struct DAVItem {
     var path: String
     var collection: Bool
     var etag: String?
+    var modified: Date?
 }
 
 private final class NoRedirect: NSObject, URLSessionTaskDelegate {
@@ -547,11 +572,19 @@ final class DAVParser: NSObject, XMLParserDelegate {
     private var text = ""
     private var href: String?
     private var etag: String?
+    private var modified: Date?
     private var collection = false
     private var status: String?
     private var bad = false
     private var items: [DAVItem] = []
     private var sawSelf = false
+    private static let dates: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter
+    }()
     init(root: URL, directory: String) { self.root = root; self.directory = directory }
     func parse(_ data: Data) throws -> [DAVItem] {
         let parser = XMLParser(data: data)
@@ -564,7 +597,7 @@ final class DAVParser: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         stack.append((namespaceURI ?? "") + "|" + elementName)
         text = ""
-        if namespaceURI == "DAV:" && elementName == "response" { href = nil; etag = nil; collection = false; status = nil }
+        if namespaceURI == "DAV:" && elementName == "response" { href = nil; etag = nil; modified = nil; collection = false; status = nil }
         if namespaceURI == "DAV:" && elementName == "collection" { collection = true }
     }
     func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
@@ -575,6 +608,7 @@ final class DAVParser: NSObject, XMLParserDelegate {
         switch elementName {
         case "href": href = value
         case "getetag": etag = value.isEmpty ? nil : value
+        case "getlastmodified": modified = Self.dates.date(from: value)
         case "status": if !value.contains(" 200 ") { bad = true }; status = value
         case "response":
             guard status != nil, let href = href, let parsed = URL(string: href, relativeTo: root)?.absoluteURL,
@@ -598,7 +632,7 @@ final class DAVParser: NSObject, XMLParserDelegate {
                 if parts.last?.hasPrefix(".") == true && parts.dropLast().joined(separator: "/") == directory { return }
                 bad = true; return
             }
-            items.append(DAVItem(path: relative, collection: collection, etag: etag))
+            items.append(DAVItem(path: relative, collection: collection, etag: etag, modified: modified))
         default: break
         }
     }

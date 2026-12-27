@@ -165,81 +165,103 @@ enum LiveError: LocalizedError {
 
 struct LivePinsScreen: View {
     @ObservedObject var bridge: LiveBridge
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("cardCentered") private var centered = false
     @AppStorage("cardTheme") private var theme = CardTheme.midnight.rawValue
     var body: some View {
-        List {
-            ForEach(bridge.pins) { pin in
-                HStack {
-                    PinCard(text: pin.body, size: .small, centered: centered, theme: CardTheme(stored: theme), image: PinImage.load(pin.image))
-                    if !bridge.activeIDs.contains(pin.id) { Button("Pin") { bridge.repin(pin) } }
-                    Button("Unpin", role: .destructive) { bridge.unpin(pin) }
+        NavigationStack {
+            List {
+                ForEach(bridge.pins) { pin in
+                    VStack(spacing: 10) {
+                        PinCard(text: pin.body, size: .small, centered: centered, theme: CardTheme(stored: theme), image: PinImage.load(pin.image))
+                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        HStack(spacing: 10) {
+                            if !bridge.activeIDs.contains(pin.id) { button("Pin", "pin") { bridge.repin(pin) } }
+                            button("Unpin", "pin.slash") { bridge.unpin(pin) }
+                        }
+                    }
+                    .listRowSeparator(.hidden)
+                }
+                if !bridge.pins.isEmpty {
+                    Button("Unpin all", role: .destructive) { bridge.unpinAll() }
+                        .frame(maxWidth: .infinity, minHeight: 44).listRowSeparator(.hidden)
                 }
             }
-            if !bridge.pins.isEmpty { Button("Unpin all", role: .destructive) { bridge.unpinAll() } }
+            .listStyle(.plain)
+            .navigationTitle("Live pins").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
         }
         .onAppear { bridge.reload() }
         .alert("Error", isPresented: Binding(get: { bridge.error != nil }, set: { if !$0 { bridge.error = nil } })) { Button("OK") { bridge.error = nil } } message: { Text(bridge.error ?? "") }
     }
+    /// The explicit style matters: with the default one, a tap anywhere in a list row presses every button in it.
+    private func button(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: icon).frame(maxWidth: .infinity, minHeight: 30) }.buttonStyle(.bordered)
+    }
 }
 
+/// Same controls as LivePin's settings, as sections of the Settings form.
 struct LiveCardSettings: View {
     @AppStorage("cardSize") private var size = CardSize.standard.rawValue
     @AppStorage("cardCentered") private var centered = false
     @AppStorage("cardTheme") private var theme = CardTheme.midnight.rawValue
-    private let ink = Color(red: 0.043, green: 0.051, blue: 0.078)
-    private let text = Color(red: 0.945, green: 0.949, blue: 0.965)
     private let muted = Color(red: 0.620, green: 0.643, blue: 0.718)
     private let amber = Color(red: 1.0, green: 0.624, blue: 0.102)
     private var cardSize: CardSize { CardSize(stored: size) }
-    /// Same controls as LivePin's settings.
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        Section("Live card") {
             PinCard(text: "Trip\n- [x] Seat 12A, car 5\n- [ ] Platform 3, departs 18:40",
                     size: cardSize, centered: centered, theme: CardTheme(stored: theme))
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .accessibilityHidden(true)
-            HStack(spacing: 12) {
-                Button { size = max(cardSize.rawValue - 1, 0) } label: {
-                    Image(systemName: "textformat.size.smaller").frame(width: 52, height: 44)
-                }
-                .disabled(cardSize == .small)
-                .accessibilityLabel("Smaller text")
-                Text(cardSize.name).font(.headline).foregroundColor(text).frame(maxWidth: .infinity)
-                Button { size = min(cardSize.rawValue + 1, CardSize.allCases.count - 1) } label: {
-                    Image(systemName: "textformat.size.larger").frame(width: 52, height: 44)
-                }
-                .disabled(cardSize == .extraLarge)
-                .accessibilityLabel("Larger text")
-            }
-            .font(.title3.weight(.semibold))
-            .buttonStyle(.bordered).tint(amber)
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }
+        Section {
+            sizes
             Picker("Alignment", selection: $centered) {
                 Text("Left").tag(false)
                 Text("Center").tag(true)
             }
             .pickerStyle(.segmented)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 6), spacing: 4) {
-                ForEach(CardTheme.choices(for: theme), id: \.rawValue) { option in
-                    Button { theme = option.rawValue } label: {
-                        Circle().fill(option.fill)
-                            .overlay(Circle().stroke(muted.opacity(0.6), lineWidth: 1))
-                            .frame(width: 34, height: 34)
-                            .overlay(Circle().stroke(text, lineWidth: theme == option.rawValue ? 3 : 0).padding(-5))
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                    }
-                    .accessibilityLabel(option.name)
-                    .accessibilityAddTraits(theme == option.rawValue ? .isSelected : [])
-                }
-            }
-            Spacer(minLength: 0)
+            colours
         }
-        .padding(20)
-        .background(ink.ignoresSafeArea())
-        .navigationTitle("Live card").navigationBarTitleDisplayMode(.inline)
-        .onChange(of: size) { _ in restyle() }
-        .onChange(of: centered) { _ in restyle() }
-        .onChange(of: theme) { _ in restyle() }
+        .onChange(of: size) { restyle() }
+        .onChange(of: centered) { restyle() }
+        .onChange(of: theme) { restyle() }
+    }
+    private var sizes: some View {
+        HStack(spacing: 12) {
+            Button { size = max(cardSize.rawValue - 1, 0) } label: {
+                Image(systemName: "textformat.size.smaller").frame(width: 44, height: 32)
+            }
+            .disabled(cardSize == .small)
+            .accessibilityLabel("Smaller text")
+            Text(cardSize.name).font(.headline).frame(maxWidth: .infinity)
+            Button { size = min(cardSize.rawValue + 1, CardSize.allCases.count - 1) } label: {
+                Image(systemName: "textformat.size.larger").frame(width: 44, height: 32)
+            }
+            .disabled(cardSize == .extraLarge)
+            .accessibilityLabel("Larger text")
+        }
+        .font(.title3.weight(.semibold))
+        .buttonStyle(.bordered).tint(amber)
+    }
+    private var colours: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 6), spacing: 4) {
+            ForEach(CardTheme.choices(for: theme), id: \.rawValue) { option in
+                Button { theme = option.rawValue } label: {
+                    Circle().fill(option.fill)
+                        .overlay(Circle().stroke(muted.opacity(0.6), lineWidth: 1))
+                        .frame(width: 34, height: 34)
+                        .overlay(Circle().stroke(Color.primary, lineWidth: theme == option.rawValue ? 3 : 0).padding(-5))
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.name)
+                .accessibilityAddTraits(theme == option.rawValue ? .isSelected : [])
+            }
+        }
     }
     private func restyle() {
         let size = size, centered = centered, theme = theme

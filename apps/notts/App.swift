@@ -26,6 +26,7 @@ import Security
     private var syncAgain = false
     private var revision = 0
     private var lastEditAt: Date?
+    private var savedPassword = ""
     private var bookmarkImported = UserDefaults.standard.bool(forKey: "bookmarksImported")
     private let demo = ProcessInfo.processInfo.arguments.contains("-demo")
 
@@ -39,7 +40,7 @@ import Security
         #endif
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Notts", isDirectory: true)
         store = VaultStore(directory: dir)
-        password = Self.keychainRead()
+        password = Self.keychainRead(); savedPassword = password
         if demo {
             let sample = VaultNote(path: "Projects/Welcome.md", text: "Notts\n- [ ] First task\n- [x] Completed task")
             notes = [sample, VaultNote(path: "Ideas/Ideas.md", text: "Ideas")]
@@ -73,7 +74,7 @@ import Security
         let isNew = selected == nil
         let id = selected ?? UUID(); selected = id
         let path = notes.first(where: { $0.id == id })?.path ?? "\(id.uuidString).md"
-        let item = VaultNote(id: id, path: path, text: value)
+        let item = VaultNote(id: id, path: path, text: value, modified: Date())
         if let i = notes.firstIndex(where: { $0.id == id }) { notes[i] = item } else { notes.insert(item, at: 0) }
         revision += 1
         guard !demo else { return }
@@ -134,7 +135,8 @@ import Security
     }
     func saveSettings() {
         UserDefaults.standard.set(endpoint, forKey: "endpoint"); UserDefaults.standard.set(username, forKey: "username")
-        if !Self.keychainWrite(password) { error = "Could not save password." }
+        guard password != savedPassword else { return }
+        if Self.keychainWrite(password) { savedPassword = password } else { error = "Could not save password." }
     }
     var config: VaultConfig? {
         guard let url = URL(string: endpoint), url.scheme?.lowercased() == "https", url.host != nil, !username.isEmpty else { return nil }
@@ -217,11 +219,19 @@ struct EditorScreen: View {
     @State private var restoreKeyboard = false
     @State private var showAttachments = false
     @State private var focused = true
+    @State private var renaming: VaultNote?
+    @State private var newPath = ""
+    @State private var deleting: VaultNote?
     private var current: VaultNote? { model.notes.first { $0.id == model.selected } }
-    private var sheetOpen: Bool { showSettings || showPins || showAttachments || attachmentAction != nil }
+    private var sheetOpen: Bool {
+        showSettings || showPins || showAttachments || attachmentAction != nil || renaming != nil || deleting != nil
+    }
     var body: some View {
         NottsPanels(libraryOpen: $showLibrary, onDragStart: { libraryVisible = true }, onSettle: librarySettled) {
-            LibraryScreen(model: model, visible: libraryVisible, close: closeLibrary).equatable()
+            LibraryScreen(model: model, visible: libraryVisible, pinned: live.activeIDs, hasPins: !live.pins.isEmpty,
+                          close: closeLibrary, newNote: { model.newNote(); closeLibrary() },
+                          openSettings: { showSettings = true }, openPins: { showPins = true },
+                          rename: rename, delete: { deleting = $0 }).equatable()
         } editor: {
             NavigationStack {
                 NottsEditor(
@@ -238,18 +248,8 @@ struct EditorScreen: View {
                                 .disabled(!editing.canUndo).accessibilityLabel("Undo").accessibilityIdentifier("editor.undo")
                             Button { editing.redo() } label: { Image(systemName: "arrow.uturn.forward") }
                                 .disabled(!editing.canRedo).accessibilityLabel("Redo").accessibilityIdentifier("editor.redo")
-                            if let note = current {
-                                Button { model.favorite(note) } label: { Image(systemName: model.favorites.contains(note.path) ? "star.fill" : "star") }.accessibilityLabel("Favorite")
-                                Button { Task { await model.flush(); do { try await live.pin(note, source: nil, imageData: await model.pinPhoto(for: note)) } catch { model.error = error.localizedDescription } } } label: { Image(systemName: "pin") }.accessibilityLabel("Pin")
-                            }
-                            Menu {
-                                Button { model.newNote(); focused = true } label: { Label("New note", systemImage: "square.and.pencil") }
-                                Button { attachmentAction = .file } label: { Label("Attach File", systemImage: "paperclip") }
-                                Button { showAttachments = true } label: { Label("Attachments", systemImage: "photo") }
-                                Button { sourceMode.toggle() } label: { Label(sourceMode ? "Live Preview" : "Source", systemImage: "text.alignleft") }
-                                Button { showPins = true } label: { Label("Live pins", systemImage: "pin") }
-                                Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
-                            } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
+                            Menu { noteMenu } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
+                            Button { model.newNote(); focused = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New note")
                         }
                     }
             }
@@ -259,6 +259,7 @@ struct EditorScreen: View {
             guard phase == .active else { return }
             if attachmentAction == nil, let last = inactiveAt, Date().timeIntervalSince(last) >= idleSeconds { model.newNote(); focused = true }
             inactiveAt = nil
+            live.reload()
             while !Task.isCancelled {
                 await reconcileAndSync()
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
@@ -290,11 +291,48 @@ struct EditorScreen: View {
                 }
             }
         }
-        .sheet(isPresented: $showSettings, onDismiss: { Task { await reconcileAndSync() } }) { SettingsScreen().environmentObject(model) }
+        .sheet(isPresented: $showSettings, onDismiss: { model.saveSettings(); Task { await reconcileAndSync() } }) { SettingsScreen().environmentObject(model) }
         .sheet(isPresented: $showPins) { LivePinsScreen(bridge: live) }
         .sheet(isPresented: $showAttachments) { AttachmentsScreen(text: model.text, notePath: current?.path ?? "", store: model.store) }
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { note in
+            TextField("Path", text: $newPath)
+            Button("Save") { model.rename(note, path: newPath) }
+            Button("Cancel", role: .cancel) { }
+        }
+        .alert("Delete note?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { note in
+            Button("Delete", role: .destructive) { model.remove(note) }
+            Button("Cancel", role: .cancel) { }
+        } message: { Text(NoteNaming.display($0)) }
         .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("OK") { model.error = nil } } message: { Text(model.error ?? "") }
     }
+    @ViewBuilder private var noteMenu: some View {
+        if let note = current {
+            let favorite = model.favorites.contains(note.path)
+            ControlGroup {
+                Button { model.favorite(note) } label: { Label(favorite ? "Unfavorite" : "Favorite", systemImage: favorite ? "star.slash" : "star") }
+                if live.activeIDs.contains(note.id.uuidString), let pin = live.pins.first(where: { $0.id == note.id.uuidString }) {
+                    Button { live.unpin(pin) } label: { Label("Unpin", systemImage: "pin.slash") }
+                } else {
+                    Button { pin(note) } label: { Label("Pin", systemImage: "pin") }
+                }
+                Button { rename(note) } label: { Label("Rename", systemImage: "pencil") }
+            }
+            Button { showAttachments = true } label: { Label("Attachments", systemImage: "photo.on.rectangle") }
+                .disabled(NoteAttachments.paths(model.text).isEmpty)
+        }
+        Button { sourceMode.toggle() } label: { Label(sourceMode ? "Live Preview" : "Source", systemImage: "text.alignleft") }
+        if let note = current {
+            Button(role: .destructive) { deleting = note } label: { Label("Delete", systemImage: "trash") }
+        }
+    }
+    private func pin(_ note: VaultNote) {
+        Task {
+            await model.flush()
+            do { try await live.pin(note, source: nil, imageData: await model.pinPhoto(for: note)) }
+            catch { model.error = error.localizedDescription }
+        }
+    }
+    private func rename(_ note: VaultNote) { newPath = note.path; renaming = note }
     private func openLibrary() { libraryVisible = true; showLibrary = true }
     private func closeLibrary() { restoreKeyboard = true; showLibrary = false }
     private func librarySettled(_ open: Bool) {
@@ -337,6 +375,8 @@ struct EditorScreen: View {
     }
     private func reconcileAndSync() async {
         guard await reconcile(updateEditor: true) else { return }
+        // Never send the login to an address that is still being typed; closing Settings syncs.
+        guard !showSettings else { return }
         await model.importBookmarksOnce()
         await model.sync()
         if let note = current { await live.refresh(note) }
@@ -347,45 +387,136 @@ struct EditorScreen: View {
 struct LibraryScreen: View, Equatable {
     let model: NotesModel
     let visible: Bool
+    let pinned: Set<String>
+    let hasPins: Bool
     let close: () -> Void
+    let newNote: () -> Void
+    let openSettings: () -> Void
+    let openPins: () -> Void
+    let rename: (VaultNote) -> Void
+    let delete: (VaultNote) -> Void
     /// The panel always exists, so typing must not rebuild the whole list while it is off screen.
     nonisolated static func == (a: Self, b: Self) -> Bool { !a.visible && !b.visible }
     @State private var search = ""
-    @State private var renameNote: VaultNote?
-    @State private var path = ""
-    var filtered: [VaultNote] { model.notes.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) || $0.path.localizedCaseInsensitiveContains(search) } }
-    var favoritePaths: [String] { model.favorites.filter { p in filtered.contains { $0.path == p } } }
-    var folders: [String] { Array(Set(filtered.map { ($0.path as NSString).deletingLastPathComponent })).sorted() }
+    @State private var searching = false
+    @State private var collapsed: Set<String> = []
+    @State private var editMode = EditMode.inactive
+    @FocusState private var searchFocused: Bool
+
+    private struct NoteGroup: Identifiable { let id: String; let title: String; let notes: [VaultNote] }
+    private var favorites: [VaultNote] {
+        model.favorites.compactMap { path in model.notes.first { $0.path == path } }
+    }
+    /// Each note is listed once: favorites, then the last five opened, then its folder.
+    private var groups: [NoteGroup] {
+        let recents = Array(model.recents.filter { !model.favorites.contains($0) }
+            .compactMap { path in model.notes.first { $0.path == path } }.prefix(5))
+        let shown = Set(favorites.map(\.id) + recents.map(\.id))
+        let folders = Dictionary(grouping: model.notes.filter { !shown.contains($0.id) }) { ($0.path as NSString).deletingLastPathComponent }
+        return [NoteGroup(id: "Recents", title: "Recents", notes: recents)]
+            + folders.keys.sorted().map { NoteGroup(id: "/" + $0, title: $0.isEmpty ? "Notes" : $0, notes: newestFirst(folders[$0] ?? [])) }
+    }
+    private var found: [VaultNote] {
+        newestFirst(model.notes.filter { $0.text.localizedCaseInsensitiveContains(search) || $0.path.localizedCaseInsensitiveContains(search) })
+    }
+    private func newestFirst(_ notes: [VaultNote]) -> [VaultNote] {
+        notes.sorted { ($0.modified ?? .distantPast, $1.path) > ($1.modified ?? .distantPast, $0.path) }
+    }
+
     var body: some View {
         NavigationStack {
-            List {
-                Section("Favorites") {
-                    ForEach(favoritePaths, id: \.self) { path in if let note = filtered.first(where: { $0.path == path }) { row(note) } }
-                        .onMove { model.moveFavorites($0, $1, visible: favoritePaths) }
+            ScrollViewReader { proxy in
+                List {
+                    if searching {
+                        TextField("Search", text: $search).focused($searchFocused).autocorrectionDisabled()
+                            .frame(minHeight: 32).id("search").onAppear { searchFocused = true }
+                    }
+                    if search.isEmpty { sections } else { ForEach(found) { row($0) } }
                 }
-                Section("Recents") { ForEach(model.recents, id: \.self) { path in if let note = filtered.first(where: { $0.path == path }) { row(note) } } }
-                ForEach(folders, id: \.self) { folder in
-                    Section(folder.isEmpty ? "Notes" : folder) {
-                        ForEach(filtered.filter { ($0.path as NSString).deletingLastPathComponent == folder }) { row($0) }
+                .listStyle(.plain)
+                .onChange(of: searching) { if searching { proxy.scrollTo("search", anchor: .top) } }
+            }
+            .navigationTitle("Notes")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { if favorites.count > 1 { EditButton() } }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if editMode == .inactive {
+                        Button { searching.toggle(); search = "" } label: { Image(systemName: searching ? "xmark" : "magnifyingglass") }
+                            .accessibilityLabel(searching ? "Close search" : "Search")
+                        Button("Done") { close() }
                     }
                 }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button(action: openSettings) { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
+                    Button(action: openPins) { Image(systemName: "pin") }.accessibilityLabel("Live pins").disabled(!hasPins)
+                    Spacer()
+                    Button(action: newNote) { Image(systemName: "square.and.pencil") }.accessibilityLabel("New note")
+                }
             }
-            .searchable(text: $search).navigationTitle("Notes")
-            .toolbar { ToolbarItem(placement: .topBarLeading) { EditButton() }; ToolbarItem(placement: .topBarTrailing) { Button("Done") { close() } } }
-            .alert("Rename", isPresented: Binding(get: { renameNote != nil }, set: { if !$0 { renameNote = nil } })) {
-                TextField("Path", text: $path)
-                Button("Save") { if let note = renameNote { model.rename(note, path: path) }; renameNote = nil }
-                Button("Cancel", role: .cancel) { renameNote = nil }
-            }
+            .toolbarBackground(.visible, for: .bottomBar)
+        }
+        .environment(\.editMode, $editMode)
+        .onChange(of: visible) { if !visible { searching = false; search = ""; editMode = .inactive } }
+    }
+    @ViewBuilder private var sections: some View {
+        let favorites = favorites
+        if !favorites.isEmpty {
+            Section {
+                if !collapsed.contains("Favorites") {
+                    ForEach(favorites) { row($0) }.onMove { model.moveFavorites($0, $1, visible: favorites.map(\.path)) }
+                }
+            } header: { header("Favorites", id: "Favorites") }
+        }
+        ForEach(groups.filter { !$0.notes.isEmpty }) { group in
+            Section {
+                if !collapsed.contains(group.id) { ForEach(group.notes) { row($0) } }
+            } header: { header(group.title, id: group.id) }
         }
     }
-    func row(_ note: VaultNote) -> some View {
-        Button { if model.selected != note.id { model.open(note) }; close() } label: { Text(NoteNaming.display(note)).lineLimit(2) }
-            .contextMenu {
-                Button { model.favorite(note) } label: { Label("Favorite", systemImage: "star") }
-                Button { renameNote = note; path = note.path } label: { Label("Rename", systemImage: "pencil") }
-                Button(role: .destructive) { model.remove(note) } label: { Label("Delete", systemImage: "trash") }
+    private func header(_ title: String, id: String) -> some View {
+        let closed = collapsed.contains(id)
+        return Button { withAnimation { if closed { collapsed.remove(id) } else { collapsed.insert(id) } } } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.down").rotationEffect(.degrees(closed ? -90 : 0)).accessibilityHidden(true)
             }
+            .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(closed ? "Collapsed" : "Expanded")
+    }
+    /// Uses the full width: the panel enters right edge first, so a row with only left-hand text slides in looking empty.
+    private func row(_ note: VaultNote) -> some View {
+        let favorite = model.favorites.contains(note.path)
+        let title = NoteNaming.display(note), preview = NoteNaming.preview(note)
+        return Button { if model.selected != note.id { model.open(note) }; close() } label: {
+            VStack(spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title).font(.headline).frame(maxWidth: .infinity, alignment: side(title))
+                    if let date = note.modified { Text(NoteNaming.when(date)).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
+                }
+                HStack(spacing: 6) {
+                    Text(preview).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: side(preview))
+                    if pinned.contains(note.id.uuidString) { Image(systemName: "pin.fill").foregroundStyle(.blue).accessibilityLabel("Pinned") }
+                    if favorite { Image(systemName: "star.fill").foregroundStyle(.yellow).accessibilityLabel("Favorite") }
+                }
+                .font(.subheadline)
+            }
+            .lineLimit(1).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { model.favorite(note) } label: { Label(favorite ? "Unfavorite" : "Favorite", systemImage: favorite ? "star.slash" : "star") }
+            Button { rename(note) } label: { Label("Rename", systemImage: "pencil") }
+            Button(role: .destructive) { delete(note) } label: { Label("Delete", systemImage: "trash") }
+        }
+    }
+    /// Arabic and Hebrew lines start at the right.
+    private func side(_ text: String) -> Alignment {
+        guard let letter = text.unicodeScalars.first(where: { $0.properties.isAlphabetic }) else { return .leading }
+        return (0x590...0x8FF).contains(letter.value) ? .trailing : .leading
     }
 }
 
@@ -393,16 +524,27 @@ struct SettingsScreen: View {
     @EnvironmentObject var model: NotesModel
     @Environment(\.dismiss) var dismiss
     @AppStorage("idleSeconds") private var idleSeconds = 300.0
+    private var delays: [Double] { Array(Set([0, 60, 300, 900, 1800, 3600, 86400, idleSeconds])).sorted() }
     var body: some View {
         NavigationStack {
             Form {
-                TextField("HTTPS URL", text: $model.endpoint).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                TextField("Username", text: $model.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("Password", text: $model.password)
-                Stepper("Idle timeout: \(Int(idleSeconds)) seconds", value: $idleSeconds, in: 0...86400, step: 60)
-                NavigationLink("Live card") { LiveCardSettings() }
-            }.navigationTitle("Settings")
-                .toolbar { Button("Done") { model.saveSettings(); dismiss() } }
+                Section("Vault") {
+                    LabeledContent("Address") { TextField("https://", text: $model.endpoint).keyboardType(.URL).accessibilityLabel("Address") }
+                    LabeledContent("Username") { TextField("", text: $model.username).accessibilityLabel("Username") }
+                    LabeledContent("Password") { SecureField("", text: $model.password).accessibilityLabel("Password") }
+                }
+                .multilineTextAlignment(.trailing).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Section("Editor") {
+                    Picker("New note after", selection: $idleSeconds) {
+                        ForEach(delays, id: \.self) { seconds in
+                            Text(seconds == 0 ? "Immediately" : Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes], width: .wide))).tag(seconds)
+                        }
+                    }
+                }
+                LiveCardSettings()
+            }
+            .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
         }
     }
 }

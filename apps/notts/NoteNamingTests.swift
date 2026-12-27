@@ -10,6 +10,12 @@ final class NoteNamingTests: XCTestCase {
         XCTAssertEqual(NoteNaming.display(VaultNote(path: "folder/\(UUID().uuidString).md", text: "- [ ] Task")), "Task")
     }
 
+    func testPreviewSkipsTitleAndMarkup() {
+        XCTAssertEqual(NoteNaming.preview(VaultNote(path: "Car service.md", text: "# Car: service\n\n- [ ] Ask about **brakes**\n![[_attachments/x/Bill.pdf|Bill.pdf]]")), "Ask about brakes Bill.pdf")
+        XCTAssertEqual(NoteNaming.preview(VaultNote(path: "Existing.md", text: "Other\nbody")), "Other body")
+        XCTAssertEqual(NoteNaming.preview(VaultNote(path: "\(UUID().uuidString).md", text: "Only a title")), "")
+    }
+
     func testWindowsSafeArabicAndReservedNames() {
         XCTAssertEqual(NoteNaming.fileStem("## مرحبا: عالم / اختبار؟"), "مرحبا عالم اختبار؟")
         XCTAssertEqual(NoteNaming.fileStem("CON"), "_CON")

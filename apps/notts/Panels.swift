@@ -39,6 +39,11 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
     private var tracking = false
     private var keyboardDismissed = false
     private var animator: UIViewPropertyAnimator?
+    #if targetEnvironment(simulator)
+    private let duration = ProcessInfo.processInfo.arguments.contains("-slowPanels") ? 4 : 0.35
+    #else
+    private let duration = 0.35
+    #endif
     private var libraryWidth: CGFloat { view.bounds.width > 412 ? 382 : max(view.bounds.width - 30, 1) }
 
     init(library: AnyView, editor: AnyView) {
@@ -93,7 +98,7 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
     private func begin(to target: Bool) -> UIViewPropertyAnimator {
         let origin = open
         heading = target
-        let animator = UIViewPropertyAnimator(duration: 0.35, dampingRatio: 0.85) {
+        let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 0.85) {
             self.open = target
             self.place()
         }

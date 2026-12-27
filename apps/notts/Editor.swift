@@ -170,12 +170,18 @@ struct NottsEditor: UIViewRepresentable {
             let headings = UIMenu(title: "Heading", children: (1...6).map { level in
                 UIAction(title: "Heading \(level)") { [weak self] _ in self?.perform(.heading(level)) }
             })
-            let formatting = UIMenu(children: [headings,
-                action("Bold", "bold", .bold), action("Italic", "italic", .italic),
+            let formatting = UIMenu(children: [action("Italic", "italic", .italic),
                 action("Strikethrough", "strikethrough", .strike), action("Code", "chevron.left.forwardslash.chevron.right", .code),
                 action("Quote", "text.quote", .quote), action("Link", "link", .link),
                 action("Internal link", "link", .internalLink), action("Bulleted list", "list.bullet", .bullet),
-                action("Numbered list", "list.number", .numbered), action("Checklist", "checklist", .checklist)])
+                action("Numbered list", "list.number", .numbered)])
+            func button(_ title: String, _ icon: String, _ value: MarkdownAction) -> UIBarButtonItem {
+                let item = UIBarButtonItem(primaryAction: UIAction(image: UIImage(systemName: icon)) { [weak self] _ in self?.perform(value) })
+                item.accessibilityLabel = title
+                return item
+            }
+            let heading = UIBarButtonItem(image: UIImage(systemName: "number"), menu: headings)
+            heading.accessibilityLabel = "Heading"
             let format = UIBarButtonItem(image: UIImage(systemName: "textformat"), menu: formatting)
             format.accessibilityLabel = "Format"; format.accessibilityIdentifier = "notts.editor.format"
             let attachment = UIMenu(children: [
@@ -186,7 +192,8 @@ struct NottsEditor: UIViewRepresentable {
             ])
             let paperclip = UIBarButtonItem(image: UIImage(systemName: "paperclip"), menu: attachment)
             paperclip.accessibilityLabel = "Attach"; paperclip.accessibilityIdentifier = "notts.editor.attach"
-            toolbar.items = [paste, .init(systemItem: .flexibleSpace), format, .init(systemItem: .flexibleSpace), paperclip]
+            let items = [paste, button("Checklist", "checklist", .checklist), heading, button("Bold", "bold", .bold), format, paperclip]
+            toolbar.items = Array(items.map { [$0] }.joined(separator: [UIBarButtonItem(systemItem: .flexibleSpace)]))
             return toolbar
         }
         @objc func pasteTapped() { view?.paste(nil) }

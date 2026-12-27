@@ -91,6 +91,9 @@ final class VaultTests: XCTestCase {
         let items = try DAVParser(root: root, directory: "").parse(document(file))
         XCTAssertEqual(items.first?.path, "a.md")
         XCTAssertEqual(items.first?.etag, "\"v1\"")
+        XCTAssertNil(items.first?.modified)
+        let dated = file.replacingOccurrences(of: "<x:resourcetype/>", with: "<x:getlastmodified>Sun, 27 Dec 2026 09:00:00 GMT</x:getlastmodified><x:resourcetype/>")
+        XCTAssertEqual(try DAVParser(root: root, directory: "").parse(document(dated)).first?.modified, Date(timeIntervalSince1970: 1_798_362_000))
         let foreign = file.replacingOccurrences(of: "/vault/a.md", with: "https://evil.invalid/vault/a.md")
         XCTAssertThrowsError(try DAVParser(root: root, directory: "").parse(document(foreign)))
         let traversal = file.replacingOccurrences(of: "/vault/a.md", with: "/vault/%2e%2e/a.md")
@@ -141,6 +144,24 @@ final class VaultTests: XCTestCase {
         } catch VaultError.unboundCache { } catch { XCTFail("unexpected error: \(error)") }
         let notes = try await store.notes()
         XCTAssertEqual(notes.first?.text, "cached")
+    }
+
+    /// Old journals have no dates. A server date fills them in without marking anything for upload.
+    func testServerDatesReachOnlyNotesWithoutLocalEdits() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func record(_ path: String, dirty: Bool) -> String {
+            "{\"note\":{\"id\":\"\(UUID().uuidString)\",\"path\":\"\(path)\",\"text\":\"x\"},\"etag\":\"v1\",\"dirty\":\(dirty),\"revision\":\"\(UUID().uuidString)\"}"
+        }
+        let journal = dir.appendingPathComponent("journal.json")
+        try Data("{\"notes\":[\(record("clean.md", dirty: false)),\(record("edited.md", dirty: true))],\"attachments\":[],\"deletions\":[]}".utf8).write(to: journal)
+        let date = Date(timeIntervalSince1970: 1_798_362_000)
+        try await VaultStore(directory: dir).updateDates(["clean.md": date, "edited.md": date])
+        let notes = try await VaultStore(directory: dir).notes()
+        XCTAssertEqual(notes.map(\.modified), [date, nil])
+        let saved = try String(contentsOf: journal, encoding: .utf8)
+        XCTAssertEqual(saved.components(separatedBy: "\"dirty\":true").count, 2)
     }
 
     func testDuplicatePathsCannotDestroyAnotherNote() async throws {
