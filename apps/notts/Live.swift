@@ -123,10 +123,10 @@ import UniformTypeIdentifiers
             try await pin(note, source: link.back, imageData: data)
             result = id
         case .unpin(let source): try await remove(where: { source == nil || $0.source == source })
-        case .go(let target): UIApplication.shared.open(target)
+        case .go(let target): _ = await UIApplication.shared.open(target)
         case .show(let id): result = UUID(uuidString: id)
         }
-        if let back = link.back { UIApplication.shared.open(back) }
+        if let back = link.back { _ = await UIApplication.shared.open(back) }
         return result
     }
 
