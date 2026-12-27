@@ -97,5 +97,68 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.segmentedControls.buttons["Center"].exists)
         XCTAssertFalse(app.staticTexts["Theme"].exists)
         sleep(1); shot("live-card")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+    }
+    /// Settings opened while typing: the keyboard goes away, then comes back with the text and caret.
+    @MainActor func testSettingsFromMenuHidesTheKeyboard() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests"]
+        app.launch()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("Travel notes")
+        app.buttons["More"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Settings"].firstMatch.tap()
+        let link = app.buttons["Live card"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        sleep(2)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        link.tap()
+        XCTAssertTrue(app.buttons["Larger text"].waitForExistence(timeout: 5))
+        sleep(2); shot("live-card-from-menu")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        app.navigationBars["Live card"].buttons.firstMatch.tap()
+        let settings = app.navigationBars["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        sleep(1)
+        // Swiped away rather than Done, which also saves to the keychain and needs a signed app.
+        settings.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("!")
+        XCTAssertEqual(editor.value as? String, "Travel notes!")
+    }
+    @MainActor func testCheckboxTapChangesTheNote() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests"]
+        app.launch()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.typeText("- [ ] milk")
+        // First line: 12 pt below the bar, checkbox after "- ".
+        let bar = app.navigationBars.firstMatch.frame
+        let box = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 42, dy: bar.maxY + 24))
+        box.tap(); sleep(1)
+        XCTAssertEqual(editor.value as? String, "- [x] milk")
+        shot("checkbox")
+        box.tap(); sleep(1)
+        XCTAssertEqual(editor.value as? String, "- [ ] milk")
+    }
+    @MainActor func testStripTapClosesTheLibrary() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests"]
+        app.launch()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.typeText("Travel notes")
+        app.buttons["library.open"].tap()
+        let library = app.navigationBars["Notes"]
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        sleep(1)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.5)).tap()
+        sleep(1)
+        XCTAssertFalse(library.exists)
+        XCTAssertEqual(editor.value as? String, "Travel notes")
     }
 }

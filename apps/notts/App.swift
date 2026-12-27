@@ -218,6 +218,7 @@ struct EditorScreen: View {
     @State private var showAttachments = false
     @State private var focused = true
     private var current: VaultNote? { model.notes.first { $0.id == model.selected } }
+    private var sheetOpen: Bool { showSettings || showPins || showAttachments || attachmentAction != nil }
     var body: some View {
         NottsPanels(libraryOpen: $showLibrary, onDragStart: { libraryVisible = true }, onSettle: librarySettled) {
             LibraryScreen(model: model, visible: libraryVisible, close: closeLibrary).equatable()
@@ -225,7 +226,7 @@ struct EditorScreen: View {
             NavigationStack {
                 NottsEditor(
                     text: Binding(get: { model.text }, set: { model.edited($0) }), focused: $focused,
-                    session: editing, sourceMode: sourceMode,
+                    covered: sheetOpen, session: editing, sourceMode: sourceMode,
                     onPasteImage: { data in addAttachments([NottsAttachment(name: "Pasted Image.png", data: data, isImage: true)]) },
                     onAttach: { attachmentAction = $0 }, inlineImages: inlineImages
                 )

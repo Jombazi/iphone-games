@@ -6,5 +6,6 @@
   "min_ios": "18.0",
   "app_intents": true,
   "app_group": true,
+  "interface_style": "Dark",
   "camera_usage": "Take pictures and scan documents to attach to your notes."
 }

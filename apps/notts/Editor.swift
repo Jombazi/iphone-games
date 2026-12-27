@@ -39,6 +39,8 @@ final class NottsEditingSession: ObservableObject {
 struct NottsEditor: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
+    /// A sheet is on top: give up the keyboard, but keep `focused` so it returns when the sheet closes.
+    let covered: Bool
     @ObservedObject var session: NottsEditingSession
     let sourceMode: Bool
     let onPasteImage: (Data) -> Void
@@ -96,10 +98,10 @@ struct NottsEditor: UIViewRepresentable {
         } else if changedMode || coordinator.imagesChanged(inlineImages) {
             coordinator.render(view)
         }
-        if !focused && view.isFirstResponder { view.resignFirstResponder() }
-        if focused && !view.isFirstResponder {
+        if (!focused || covered) && view.isFirstResponder { view.resignFirstResponder() }
+        if focused && !covered && !view.isFirstResponder {
             DispatchQueue.main.async { [weak view] in
-                guard let view, !view.isFirstResponder else { return }
+                guard let view, !view.isFirstResponder, coordinator.parent.focused, !coordinator.parent.covered else { return }
                 view.becomeFirstResponder()
                 view.selectedRange = Markdown.clamp(session.selection, length: (view.text as NSString).length)
             }
@@ -189,7 +191,7 @@ struct NottsEditor: UIViewRepresentable {
         }
         @objc func pasteTapped() { view?.paste(nil) }
         func textViewDidBeginEditing(_ textView: UITextView) { parent.focused = true }
-        func textViewDidEndEditing(_ textView: UITextView) { parent.session.selection = textView.selectedRange; parent.focused = false }
+        func textViewDidEndEditing(_ textView: UITextView) { parent.session.selection = textView.selectedRange; if !parent.covered { parent.focused = false } }
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !rendering else { return }
             parent.session.selection = textView.selectedRange

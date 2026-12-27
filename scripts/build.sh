@@ -143,6 +143,8 @@ info = {
     'UIDeviceFamily': [1],
     'UILaunchScreen': {},
 }
+if app_config.get('interface_style'):
+    info['UIUserInterfaceStyle'] = app_config['interface_style']  # also colours the launch screen
 if app_config.get('camera_usage'):
     info['NSCameraUsageDescription'] = app_config['camera_usage']
 if icon_plist:
