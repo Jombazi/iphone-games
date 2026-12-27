@@ -108,9 +108,12 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         editor.typeText("Travel notes")
-        app.buttons["More"].firstMatch.tap()
+        // Real touches at the buttons' positions: XCTest calls this toolbar menu "not hittable" and refuses element taps.
+        func touch(_ element: XCUIElement) { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        touch(app.buttons["More"].firstMatch)
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons["Settings"].firstMatch.tap()
+        sleep(1); shot("menu")
+        touch(app.buttons["Settings"].firstMatch)
         let link = app.buttons["Live card"].firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         sleep(2)
