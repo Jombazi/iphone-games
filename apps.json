@@ -212,11 +212,20 @@
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "1.0",
+      "version": "2.0",
       "versionDate": "2026-12-27",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-1/notts-v1.0.ipa",
-      "size": 1039466,
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-2/notts-v2.0.ipa",
+      "size": 1113394,
       "versions": [
+        {
+          "version": "2.0",
+          "buildVersion": "2",
+          "date": "2026-12-27",
+          "localizedDescription": "Swipe right to the library, title new notes from the first line, and edit with Markdown Live Preview, Paste, and Undo/Redo. Scan PDFs or attach files and pictures.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-2/notts-v2.0.ipa",
+          "size": 1113394,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "1.0",
           "buildVersion": "1",
