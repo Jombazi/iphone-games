@@ -60,6 +60,7 @@ import Security
             store = VaultStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
             favorites = []; endpoint = ""; username = ""
             Prefs.reset()
+            UserDefaults.standard.removeObject(forKey: "sourceMode")
             if ProcessInfo.processInfo.arguments.contains("-nottsSamples") { addSamples() }
             return
         }
