@@ -36,4 +36,19 @@ final class NottsUITests: XCTestCase {
         redo.tap()
         XCTAssertEqual(editor.value as? String, "Hello")
     }
+    /// Writes to the Mac's /tmp so CI can upload what the simulator actually drew.
+    @MainActor private func shot(_ name: String) {
+        let folder = URL(fileURLWithPath: "/tmp/notts-shots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
+    }
+    @MainActor func testFormattingScreens() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests"]
+        app.launch()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.typeText("# Plan for **today**\nPlain **bold** and *italic* and snake_case_name\n> A quote\n- First\n- Second\n1. One\n`code` ~~gone~~ ***both***\nEnd")
+        sleep(1); shot("formatting")
+    }
 }

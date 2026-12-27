@@ -58,14 +58,22 @@ jobs:
           project=$(python3 .github/ci/notts-ui-project.py "$RUNNER_TEMP/notts-ui")
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=[d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"].startswith("iPhone")]; print(devices[0]["udid"])')
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
-          xcodebuild test -quiet -project "$project" -scheme Notts -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/notts.xcresult"
+          mkdir -p /tmp/notts-shots
+          xcrun simctl boot "$device" || true
+          xcrun simctl bootstatus "$device" -b >/dev/null
+          xcrun simctl io "$device" recordVideo --codec=h264 --force /tmp/notts-shots/run.mp4 & video=$!
+          status=0
+          xcodebuild test -quiet -project "$project" -scheme Notts -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/notts.xcresult" || status=$?
+          kill -INT "$video"; wait "$video" || true
+          exit "$status"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: ${{ inputs.app == 'notts' && inputs.validate_only }}
+        if: ${{ !cancelled() && inputs.app == 'notts' && inputs.validate_only }}
         with:
           name: notts-validation
           path: |
             dist/*.ipa
             ${{ runner.temp }}/notts.xcresult
+            /tmp/notts-shots
       - name: Publish the unsigned app
         if: ${{ !inputs.validate_only }}
         env:
