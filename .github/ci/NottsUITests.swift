@@ -290,6 +290,15 @@ final class NottsUITests: XCTestCase {
         sleep(2); shot("pdf")
         // Still there after scrolling through the pages.
         app.swipeUp(); sleep(1); shot("pdf-scrolled")
+        // The share menu opens for the file, and closing it leads back to the file.
+        XCTAssertTrue(file.buttons["Share"].isHittable)
+        file.buttons["Share"].tap()
+        let menu = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'ActivityListView' OR label == 'Save to Files'")).firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        sleep(2); shot("pdf-share")
+        let close = app.buttons.matching(NSPredicate(format: "identifier == 'header.closeButton' OR label == 'Close'")).firstMatch
+        if close.exists { close.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap() }
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5)); sleep(1)
         XCTAssertTrue(file.buttons["Done"].isHittable)
         file.buttons["Done"].tap()
         XCTAssertTrue(file.waitForNonExistence(timeout: 5))

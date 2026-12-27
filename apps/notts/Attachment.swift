@@ -235,7 +235,14 @@ struct NottsFilePreview: View {
             }
             .navigationTitle(url.lastPathComponent)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if let previewURL {
+                        ShareLink(item: previewURL) { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("Share")
+                    }
+                    Button("Done") { dismiss() }
+                }
+            }
         }
         .onAppear {
             guard previewURL == nil, error == nil else { return }
