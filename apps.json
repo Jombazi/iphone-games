@@ -212,11 +212,20 @@
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "4.0",
+      "version": "4.1",
       "versionDate": "2026-12-27",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-4/notts-v4.0.ipa",
-      "size": 1496021,
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-5/notts-v4.1.ipa",
+      "size": 1536277,
       "versions": [
+        {
+          "version": "4.1",
+          "buildVersion": "5",
+          "date": "2026-12-27",
+          "localizedDescription": "Opened files have Done and Share. A tap on inline code copies it while reading. The vault address can be changed without reinstalling. Arabic lines read from the right. Live pins show the ribbon from the app icon.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-5/notts-v4.1.ipa",
+          "size": 1536277,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "4.0",
           "buildVersion": "4",
