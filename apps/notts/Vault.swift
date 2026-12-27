@@ -1,0 +1,471 @@
+import Foundation
+import FoundationXML
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+struct VaultConfig: Codable, Equatable {
+    var baseURL: URL
+    var username: String
+}
+
+struct VaultNote: Codable, Identifiable, Equatable {
+    var id: UUID
+    var path: String
+    var text: String
+    init(id: UUID = UUID(), path: String, text: String) {
+        self.id = id
+        self.path = path
+        self.text = text
+    }
+}
+
+enum VaultError: Error {
+    case invalidPath, duplicatePath, invalidOrigin, invalidResponse, missingETag, conflict, busy, unboundCache, differentVault
+    case http(Int)
+}
+
+private struct NoteRecord: Codable {
+    var note: VaultNote
+    var etag: String?
+    var dirty: Bool
+    var revision: UUID = UUID()
+}
+private struct AttachmentRecord: Codable {
+    var path: String
+    var data: Data
+    var etag: String?
+    var dirty: Bool
+    var revision: UUID = UUID()
+}
+private struct Deletion: Codable {
+    var path: String
+    var etag: String
+}
+private struct Journal: Codable {
+    var notes: [NoteRecord] = []
+    var attachments: [AttachmentRecord] = []
+    var deletions: [Deletion] = []
+    var vault: VaultConfig?
+    var journalVersion: Int? = 1
+    var inFlightNote: NoteRecord?
+}
+
+private func validPath(_ path: String, markdown: Bool = false) -> Bool {
+    guard !path.isEmpty, !path.hasPrefix("/"), !path.hasSuffix("/"),
+          !path.contains("\\"), !path.contains("\0") else { return false }
+    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") }) else { return false }
+    return !markdown || path.lowercased().hasSuffix(".md")
+}
+
+actor VaultStore {
+    private let directory: URL
+    private var journal: Journal?
+    private var syncing = false
+
+    init(directory: URL) { self.directory = directory }
+
+    private func load() throws -> Journal {
+        if let journal = journal { return journal }
+        let file = directory.appendingPathComponent("journal.json")
+        let result: Journal
+        if FileManager.default.fileExists(atPath: file.path) {
+            result = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file))
+        } else { result = Journal() }
+        journal = result
+        return result
+    }
+
+    private func persist(_ value: Journal) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(value)
+        try data.write(to: directory.appendingPathComponent("journal.json"), options: .atomic)
+        journal = value
+    }
+
+    func notes() throws -> [VaultNote] {
+        try load().notes.map(\.note).sorted { $0.path < $1.path }
+    }
+
+    func save(_ note: VaultNote) throws {
+        guard validPath(note.path, markdown: true) else { throw VaultError.invalidPath }
+        var state = try load()
+        guard !state.notes.contains(where: { $0.note.path == note.path && $0.note.id != note.id }),
+              !state.attachments.contains(where: { $0.path == note.path }) else { throw VaultError.duplicatePath }
+        // Reusing a deleted name cancels that tombstone; reconciliation will
+        // preserve both the new local note and any existing remote version.
+        state.deletions.removeAll { $0.path == note.path }
+        if let i = state.notes.firstIndex(where: { $0.note.id == note.id }) {
+            let old = state.notes[i]
+            if old.note == note { return }
+            if old.note.path != note.path {
+                if let etag = old.etag { state.deletions.append(Deletion(path: old.note.path, etag: etag)) }
+                state.notes[i] = NoteRecord(note: note, etag: nil, dirty: true)
+            } else {
+                state.notes[i] = NoteRecord(note: note, etag: old.etag, dirty: true)
+            }
+        } else { state.notes.append(NoteRecord(note: note, etag: nil, dirty: true)) }
+        try persist(state)
+    }
+
+    func remove(_ id: UUID) throws {
+        var state = try load()
+        guard let i = state.notes.firstIndex(where: { $0.note.id == id }) else { return }
+        let old = state.notes.remove(at: i)
+        if let etag = old.etag { state.deletions.append(Deletion(path: old.note.path, etag: etag)) }
+        try persist(state)
+    }
+
+    func attachment(_ path: String) throws -> Data? {
+        guard validPath(path) else { throw VaultError.invalidPath }
+        return try load().attachments.first(where: { $0.path == path })?.data
+    }
+
+    func saveAttachment(_ data: Data, at path: String) throws {
+        guard validPath(path), !path.lowercased().hasSuffix(".md") else { throw VaultError.invalidPath }
+        var state = try load()
+        guard !state.notes.contains(where: { $0.note.path == path }) else { throw VaultError.duplicatePath }
+        if let i = state.attachments.firstIndex(where: { $0.path == path }) {
+            let old = state.attachments[i]
+            if old.data == data { return }
+            state.attachments[i] = AttachmentRecord(path: path, data: data, etag: old.etag, dirty: true)
+        } else { state.attachments.append(AttachmentRecord(path: path, data: data, etag: nil, dirty: true)) }
+        try persist(state)
+    }
+
+    func sync(config: VaultConfig, password: String) async throws {
+        guard !syncing else { throw VaultError.busy }
+        syncing = true
+        defer { syncing = false }
+        let client = try DAVClient(config: config, password: password)
+        var binding = try load()
+        if let previous = binding.vault {
+            guard previous == config else { throw VaultError.differentVault }
+        } else {
+            // A legacy cache with remote history cannot be safely attributed to
+            // the selected vault. Never guess where its pending edits belong.
+            guard binding.journalVersion != nil || (binding.notes.isEmpty && binding.attachments.isEmpty && binding.deletions.isEmpty),
+                  binding.deletions.isEmpty,
+                  !binding.notes.contains(where: { $0.etag != nil || !$0.dirty }),
+                  !binding.attachments.contains(where: { $0.etag != nil || !$0.dirty }) else { throw VaultError.unboundCache }
+            binding.vault = config
+            binding.journalVersion = 1
+            try persist(binding)
+        }
+        let remote = try await client.list()
+        // Do not alter local data unless a complete listing has succeeded.
+        for item in remote.values where !item.collection {
+            guard item.etag != nil else { throw VaultError.missingETag }
+        }
+        // A complete snapshot is required before processing any queued operation.
+        let listing = remote
+        for item in listing.values where !item.collection {
+            guard item.etag != nil else { throw VaultError.missingETag }
+        }
+        if let pending = try load().inFlightNote {
+            let remoteETag = listing[pending.note.path]?.etag
+            let matched: String?
+            if let remoteETag, remoteETag != pending.etag,
+               try await client.get(pending.note.path, etag: remoteETag) == Data(pending.note.text.utf8) {
+                matched = remoteETag
+            } else { matched = nil }
+            try finishWrite(pending, etag: matched)
+        }
+        for item in listing.values where !item.collection {
+            guard let etag = item.etag else { throw VaultError.missingETag }
+            var state = try load()
+            if state.deletions.contains(where: { $0.path == item.path }) { continue }
+            if item.path.lowercased().hasSuffix(".md") {
+                let existing = state.notes.first(where: { $0.note.path == item.path })
+                if let existing = existing, existing.etag == etag { continue }
+                let data = try await client.get(item.path, etag: etag)
+                guard let text = String(data: data, encoding: .utf8) else { throw VaultError.invalidResponse }
+                state = try load()
+                if state.deletions.contains(where: { $0.path == item.path }) { continue }
+                if let i = state.notes.firstIndex(where: { $0.note.path == item.path }) {
+                    if state.notes[i].etag == etag { continue }
+                    if state.notes[i].dirty && state.notes[i].note.text == text {
+                        state.notes[i].etag = etag; state.notes[i].dirty = false
+                        try persist(state); continue
+                    }
+                    if state.notes[i].dirty {
+                        let conflictPath = uniquePath(state.notes[i].note.path, state: state, remote: listing)
+                        state.notes[i].note.path = conflictPath
+                        state.notes[i].etag = nil
+                        state.notes[i].revision = UUID()
+                        state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text), etag: etag, dirty: false))
+                    } else {
+                        state.notes[i].note.text = text; state.notes[i].etag = etag; state.notes[i].revision = UUID()
+                    }
+                } else { state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text), etag: etag, dirty: false)) }
+                try persist(state)
+            } else {
+                let existing = state.attachments.first(where: { $0.path == item.path })
+                if let existing = existing, existing.etag == etag { continue }
+                let data = try await client.get(item.path, etag: etag)
+                state = try load()
+                if let i = state.attachments.firstIndex(where: { $0.path == item.path }) {
+                    if state.attachments[i].etag == etag { continue }
+                    if state.attachments[i].dirty && state.attachments[i].data == data {
+                        state.attachments[i].etag = etag; state.attachments[i].dirty = false
+                        try persist(state); continue
+                    }
+                    if state.attachments[i].dirty {
+                        let conflictPath = uniquePath(item.path, state: state, remote: listing)
+                        state.attachments[i].path = conflictPath
+                        state.attachments[i].etag = nil; state.attachments[i].revision = UUID()
+                        state.attachments.append(AttachmentRecord(path: item.path, data: data, etag: etag, dirty: false))
+                    } else { state.attachments[i].data = data; state.attachments[i].etag = etag; state.attachments[i].revision = UUID() }
+                } else { state.attachments.append(AttachmentRecord(path: item.path, data: data, etag: etag, dirty: false)) }
+                try persist(state)
+            }
+        }
+        // Keep local clean files when remote files vanish: an external delete must
+        // not silently erase a user's only copy. They are not re-uploaded.
+        for record in try load().notes where record.dirty {
+            try await client.makeParents(record.note.path)
+            var before = try load()
+            guard before.notes.contains(where: { $0.note.id == record.note.id && $0.revision == record.revision && $0.dirty }) else { continue }
+            before.inFlightNote = record
+            try persist(before)
+            let response = try await client.put(record.note.path, data: Data(record.note.text.utf8), etag: record.etag)
+            if response.status == 412 { try finishWrite(record, etag: nil); throw VaultError.conflict }
+            guard (200...299).contains(response.status) else { throw VaultError.http(response.status) }
+            // Recover the receipt from the next exact listing if PUT omitted it.
+            guard let etag = response.etag else { return }
+            try finishWrite(record, etag: etag)
+        }
+        for record in try load().attachments where record.dirty {
+            try await client.makeParents(record.path)
+            guard try load().attachments.contains(where: { $0.path == record.path && $0.revision == record.revision && $0.dirty }) else { continue }
+            let response = try await client.put(record.path, data: record.data, etag: record.etag)
+            if response.status == 412 { throw VaultError.conflict }
+            guard (200...299).contains(response.status) else { throw VaultError.http(response.status) }
+            guard let etag = response.etag else { continue }
+            var s = try load()
+            if let i = s.attachments.firstIndex(where: { $0.path == record.path }) {
+                s.attachments[i].etag = etag
+                if s.attachments[i].revision == record.revision { s.attachments[i].dirty = false }
+                try persist(s)
+            }
+        }
+        // Complete uploads first, so a failed rename never deletes its source.
+        let beforeDeletes = try load()
+        if !beforeDeletes.notes.contains(where: { $0.dirty }) && !beforeDeletes.attachments.contains(where: { $0.dirty }) {
+            for deletion in beforeDeletes.deletions {
+                let current = try load()
+                guard current.deletions.contains(where: { $0.path == deletion.path && $0.etag == deletion.etag }),
+                      !current.notes.contains(where: { $0.note.path == deletion.path }),
+                      !current.attachments.contains(where: { $0.path == deletion.path }) else { continue }
+                if let item = listing[deletion.path], item.etag == deletion.etag {
+                    let status = try await client.delete(deletion.path, etag: deletion.etag)
+                    if status == 412 { throw VaultError.conflict }
+                    guard status == 404 || (200...299).contains(status) else { throw VaultError.http(status) }
+                }
+                var s = try load()
+                s.deletions.removeAll { $0.path == deletion.path && $0.etag == deletion.etag }
+                try persist(s)
+            }
+        }
+    }
+
+    private func finishWrite(_ record: NoteRecord, etag: String?) throws {
+        var state = try load()
+        if let etag {
+            if let i = state.notes.firstIndex(where: { $0.note.path == record.note.path }) {
+                if state.notes[i].note.id == record.note.id {
+                    state.notes[i].etag = etag
+                    if state.notes[i].revision == record.revision { state.notes[i].dirty = false }
+                }
+            } else {
+                state.deletions.removeAll { $0.path == record.note.path }
+                state.deletions.append(Deletion(path: record.note.path, etag: etag))
+            }
+        }
+        state.inFlightNote = nil
+        try persist(state)
+    }
+
+    private func uniquePath(_ path: String, state: Journal, remote: [String: DAVItem]) -> String {
+        let url = URL(fileURLWithPath: path)
+        let ext = url.pathExtension
+        let base = ext.isEmpty ? path : String(path.dropLast(ext.count + 1))
+        var candidate: String
+        repeat {
+            candidate = base + " (conflict " + UUID().uuidString + ")" + (ext.isEmpty ? "" : "." + ext)
+        } while remote[candidate] != nil || state.notes.contains(where: { $0.note.path == candidate }) || state.attachments.contains(where: { $0.path == candidate })
+        return candidate
+    }
+
+    func bookmarks(config: VaultConfig, password: String) async throws -> [String] {
+        let client = try DAVClient(config: config, password: password)
+        let data = try await client.getBookmarks()
+        let object = try JSONSerialization.jsonObject(with: data)
+        var result: [String] = []
+        func visit(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                if dict["type"] as? String == "file", let path = dict["path"] as? String, validPath(path) { result.append(path) }
+                if let items = dict["items"] as? [Any] { items.forEach(visit) }
+            } else if let items = value as? [Any] { items.forEach(visit) }
+        }
+        visit(object)
+        return result
+    }
+}
+
+struct DAVItem {
+    var path: String
+    var collection: Bool
+    var etag: String?
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
+private final class DAVClient {
+    private let root: URL
+    private let authorization: String
+    private let session: URLSession
+    init(config: VaultConfig, password: String) throws {
+        guard var components = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https", components.host != nil,
+              components.user == nil, components.password == nil, components.query == nil, components.fragment == nil else { throw VaultError.invalidOrigin }
+        if !components.path.hasSuffix("/") { components.path += "/" }
+        guard let url = components.url else { throw VaultError.invalidOrigin }
+        root = url
+        authorization = "Basic " + Data((config.username + ":" + password).utf8).base64EncodedString()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+    }
+    private func url(_ path: String) throws -> URL {
+        guard validPath(path) || path == ".obsidian/bookmarks.json" else { throw VaultError.invalidPath }
+        return path.split(separator: "/").reduce(root) { $0.appendingPathComponent(String($1)) }
+    }
+    private func request(_ url: URL, method: String, headers: [String: String] = [:], body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.httpBody = body
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw VaultError.invalidResponse }
+        return (data, http)
+    }
+    func get(_ path: String, etag: String) async throws -> Data {
+        let (data, response) = try await request(url(path), method: "GET", headers: ["If-Match": etag])
+        guard response.statusCode == 200 else { throw VaultError.http(response.statusCode) }
+        return data
+    }
+    func getBookmarks() async throws -> Data {
+        let (data, response) = try await request(url(".obsidian/bookmarks.json"), method: "GET")
+        if response.statusCode == 404 { return Data("{\"items\":[]}".utf8) }
+        guard response.statusCode == 200 else { throw VaultError.http(response.statusCode) }
+        return data
+    }
+    func delete(_ path: String, etag: String) async throws -> Int {
+        try await request(url(path), method: "DELETE", headers: ["If-Match": etag]).1.statusCode
+    }
+    func put(_ path: String, data: Data, etag: String?) async throws -> (status: Int, etag: String?) {
+        let headers = etag.map { ["If-Match": $0] } ?? ["If-None-Match": "*"]
+        let (_, response) = try await request(url(path), method: "PUT", headers: headers, body: data)
+        return (response.statusCode, response.value(forHTTPHeaderField: "ETag"))
+    }
+    func makeParents(_ path: String) async throws {
+        let parts = path.split(separator: "/").dropLast()
+        var parent = ""
+        for part in parts {
+            parent = parent.isEmpty ? String(part) : parent + "/" + part
+            let (_, response) = try await request(url(parent), method: "MKCOL")
+            guard (200...299).contains(response.statusCode) || response.statusCode == 405 else { throw VaultError.http(response.statusCode) }
+        }
+    }
+    func list() async throws -> [String: DAVItem] {
+        var result: [String: DAVItem] = [:]
+        var directories = [""]
+        var visited = Set<String>()
+        while let directory = directories.popLast() {
+            guard visited.insert(directory).inserted else { throw VaultError.invalidResponse }
+            let target = directory.isEmpty ? root : try url(directory).appendingPathComponent("")
+            let body = Data("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>".utf8)
+            let (data, response) = try await request(target, method: "PROPFIND", headers: ["Depth": "1", "Content-Type": "application/xml"], body: body)
+            guard response.statusCode == 207 else { throw VaultError.http(response.statusCode) }
+            let parser = DAVParser(root: root, directory: directory)
+            let items = try parser.parse(data)
+            for item in items {
+                guard result[item.path] == nil else { throw VaultError.invalidResponse }
+                result[item.path] = item
+                if item.collection { directories.append(item.path) }
+            }
+        }
+        return result
+    }
+}
+
+final class DAVParser: NSObject, XMLParserDelegate {
+    private let root: URL
+    private let directory: String
+    private var stack: [String] = []
+    private var text = ""
+    private var href: String?
+    private var etag: String?
+    private var collection = false
+    private var status: String?
+    private var bad = false
+    private var items: [DAVItem] = []
+    private var sawSelf = false
+    init(root: URL, directory: String) { self.root = root; self.directory = directory }
+    func parse(_ data: Data) throws -> [DAVItem] {
+        let parser = XMLParser(data: data)
+        parser.shouldProcessNamespaces = true
+        parser.shouldResolveExternalEntities = false
+        parser.delegate = self
+        guard parser.parse(), !bad, sawSelf else { throw VaultError.invalidResponse }
+        return items
+    }
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        stack.append((namespaceURI ?? "") + "|" + elementName)
+        text = ""
+        if namespaceURI == "DAV:" && elementName == "response" { href = nil; etag = nil; collection = false; status = nil }
+        if namespaceURI == "DAV:" && elementName == "collection" { collection = true }
+    }
+    func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        defer { if !stack.isEmpty { stack.removeLast() }; text = "" }
+        guard namespaceURI == "DAV:" else { return }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch elementName {
+        case "href": href = value
+        case "getetag": etag = value.isEmpty ? nil : value
+        case "status": if !value.contains(" 200 ") { bad = true }; status = value
+        case "response":
+            guard status != nil, let href = href, let parsed = URL(string: href, relativeTo: root)?.absoluteURL,
+                  let base = URLComponents(url: root, resolvingAgainstBaseURL: false),
+                  let candidate = URLComponents(url: parsed, resolvingAgainstBaseURL: false),
+                  candidate.scheme?.lowercased() == base.scheme?.lowercased(),
+                  candidate.host?.lowercased() == base.host?.lowercased(),
+                  (candidate.port ?? 443) == (base.port ?? 443), candidate.user == nil, candidate.password == nil,
+                  candidate.query == nil, candidate.fragment == nil else { bad = true; return }
+            let rootPath = base.percentEncodedPath
+            let path = candidate.percentEncodedPath
+            guard path.hasPrefix(rootPath), let decoded = String(path.dropFirst(rootPath.count)).removingPercentEncoding else { bad = true; return }
+            let relative = decoded.hasSuffix("/") ? String(decoded.dropLast()) : decoded
+            if relative == directory {
+                guard !sawSelf && collection else { bad = true; return }
+                sawSelf = true; return
+            }
+            guard validPath(relative), relative.split(separator: "/").dropLast().joined(separator: "/") == directory else {
+                // Ignore hidden metadata only when it is a direct child.
+                let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
+                if parts.last?.hasPrefix(".") == true && parts.dropLast().joined(separator: "/") == directory { return }
+                bad = true; return
+            }
+            items.append(DAVItem(path: relative, collection: collection, etag: etag))
+        default: break
+        }
+    }
+}

@@ -26,6 +26,9 @@ app_intents=false
 python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("app_intents") is not True)' "$app_dir/app.json" && app_intents=true
 sources=("$app_dir/App.swift")
 [[ -f "$app_dir/Shared.swift" ]] && sources+=("$app_dir/Shared.swift")
+if [[ "$slug" == notts ]]; then
+  sources+=("$app_dir/Vault.swift" "$app_dir/Live.swift")
+fi
 if [[ "$app_intents" == true ]]; then
   # Opt-in (app.json "app_intents": true): Shortcuts actions need the metadata Xcode normally generates.
   bash scripts/app_intents.sh "$slug" "$sdk" "arm64-apple-ios$app_min" "$bundle_id" "$app" "$work" "${sources[@]}"

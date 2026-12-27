@@ -1,0 +1,9 @@
+{
+  "bundle_id": "com.jombazi.notts",
+  "title": "Notts",
+  "url_schemes": ["notts"],
+  "widget_min_ios": "18.0",
+  "min_ios": "18.0",
+  "app_intents": true,
+  "app_group": true
+}
