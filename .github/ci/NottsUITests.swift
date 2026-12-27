@@ -392,7 +392,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(text.hasSuffix("\nEndls -la\ncd /optgit push"), text)
     }
     /// Starts the app on a server that is a folder on the Mac. Its interval is 15 minutes, so only the app's own triggers sync in time.
-    @MainActor private func launchOnServer(_ files: [String: String], pull: Bool = true) throws -> (XCUIApplication, URL) {
+    @MainActor private func launchOnServer(_ files: [String: String], pull: Bool = true, hold: Bool = false) throws -> (XCUIApplication, URL) {
         let server = URL(fileURLWithPath: "/tmp/notts-server-" + UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: server) }
         try FileManager.default.createDirectory(at: server, withIntermediateDirectories: true)
@@ -403,7 +403,7 @@ final class NottsUITests: XCTestCase {
         }
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests"]
-        app.launchEnvironment = ["NOTTS_SERVER": server.path, "NOTTS_PULL": pull ? "YES" : "NO"]
+        app.launchEnvironment = ["NOTTS_SERVER": server.path, "NOTTS_PULL": pull ? "YES" : "NO", "NOTTS_HOLD": hold ? "YES" : "NO"]
         app.launch()
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 8))
         return (app, server)
@@ -463,9 +463,9 @@ final class NottsUITests: XCTestCase {
         pullDown(app)
         XCTAssertFalse(row(app, "Fresh").waitForExistence(timeout: 6))
     }
-    /// The last words typed before closing the app are uploaded while it is closed.
+    /// What is unsent is uploaded when the app is closed. The server takes no uploads before that, so nothing else can send it.
     @MainActor func testLeavingUploadsTheLastEdit() throws {
-        let (app, server) = try launchOnServer(["Milk.md": "Milk"])
+        let (app, server) = try launchOnServer(["Milk.md": "Milk"], hold: true)
         app.buttons["library.open"].tap()
         XCTAssertTrue(row(app, "Milk").waitForExistence(timeout: 15))
         sleep(1); row(app, "Milk").tap()
@@ -473,14 +473,23 @@ final class NottsUITests: XCTestCase {
         let editor = app.textViews.firstMatch
         tapBelowText(editor)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        sleep(3)
         editor.typeText(" and bread")
+        // The sync after typing has come and failed by then.
+        sleep(6)
+        XCTAssertEqual(files(server), ["Milk.md": "Milk"])
         XCUIDevice.shared.press(.home)
         waitForFiles(server, ["Milk.md": "Milk and bread"])
-        XCTAssertNotEqual(app.state, .runningForeground)
         app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         XCTAssertEqual(editor.value as? String, "Milk and bread")
+        // A new note closed right after its last word.
+        sleep(1); touch(app.navigationBars.firstMatch.buttons["New note"]); sleep(1)
+        editor.typeText("Eggs")
+        XCUIDevice.shared.press(.home)
+        waitForFiles(server, ["Milk.md": "Milk and bread", "Eggs.md": "Eggs"])
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
         XCTAssertFalse(app.alerts["Error"].exists)
     }
     /// Return after the title goes on in ordinary text, and joining the lines makes it title again.

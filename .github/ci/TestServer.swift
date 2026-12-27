@@ -1,10 +1,14 @@
 import Foundation
+import UIKit
 
 /// A small WebDAV server inside the app of the UI tests. Its files lie in a folder the tests can read and change.
 final class TestServer: URLProtocol {
     static let address = "https://example.invalid/vault"
     private static var root = URL(fileURLWithPath: "/")
     private static let lock = NSLock()
+    /// With NOTTS_HOLD, uploads fail like without a connection for as long as the app is on screen.
+    private static var holds = false
+    private static func hold(_ on: Bool) { lock.lock(); holds = on; lock.unlock() }
 
     /// NOTTS_SERVER is the folder. The interval is long, so nothing arrives by waiting.
     static func start() -> Bool {
@@ -14,6 +18,11 @@ final class TestServer: URLProtocol {
         UserDefaults.standard.set(900.0, forKey: "syncSeconds")
         UserDefaults.standard.set(environment["NOTTS_PULL"] != "NO", forKey: "syncPull")
         DAVClient.protocols = [TestServer.self]
+        if environment["NOTTS_HOLD"] == "YES" {
+            holds = true
+            NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in hold(true) }
+            NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: nil) { _ in hold(false) }
+        }
         return true
     }
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "example.invalid" }
@@ -21,8 +30,10 @@ final class TestServer: URLProtocol {
     override func stopLoading() { }
     override func startLoading() {
         Self.lock.lock()
-        let (status, headers, body) = answer()
+        let held = Self.holds && request.httpMethod == "PUT"
+        let (status, headers, body) = held ? (0, [:], Data()) : answer()
         Self.lock.unlock()
+        if held { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
