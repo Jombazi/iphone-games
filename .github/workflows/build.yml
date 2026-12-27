@@ -62,13 +62,8 @@ jobs:
           xcrun simctl boot "$device" || true
           xcrun simctl bootstatus "$device" -b >/dev/null
           xcrun simctl io "$device" recordVideo --codec=h264 --force /tmp/notts-shots/run.mp4 & video=$!
-          # While the slow-slide test runs, photograph the screen halfway through the slide.
-          (n=0; while sleep 0.1 && (( n < 60 )); do
-            if [[ -e /tmp/notts-shots/slide.on ]]; then n=$((n + 1)); xcrun simctl io "$device" screenshot "/tmp/notts-shots/slide-$(printf %02d "$n").png" >/dev/null 2>&1 || true; fi
-          done) & slides=$!
           status=0
           xcodebuild test -quiet -project "$project" -scheme Notts -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/notts.xcresult" || status=$?
-          kill "$slides" 2>/dev/null || true
           kill -INT "$video"; wait "$video" || true
           exit "$status"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

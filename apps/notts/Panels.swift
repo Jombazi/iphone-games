@@ -31,6 +31,7 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
     var onDragStart: () -> Void = {}
     var onSettle: (Bool) -> Void = { _ in }
     private let strip = UIView()    // catches taps on the editor beside the open library
+    private let corner = UIView()   // hides the editor's last top-bar button, which the open library would cut in half
     private var open = false        // where the library rests, or is heading
     private var requested = false   // where it must end up
     private var lastBinding = false // last value SwiftUI asked for
@@ -63,6 +64,8 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
             addChild(child); view.addSubview(child.view); child.didMove(toParent: self)
         }
         view.insertSubview(strip, belowSubview: library.view)
+        corner.backgroundColor = .systemBackground
+        strip.addSubview(corner)
         strip.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(stripTapped)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 1
@@ -76,6 +79,8 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
         editor.view.frame = view.bounds
         strip.frame = view.bounds
         strip.isUserInteractionEnabled = open
+        corner.frame = CGRect(x: libraryWidth, y: 0, width: size.width - libraryWidth, height: view.safeAreaInsets.top + 44)
+        corner.alpha = open ? 1 : 0
         library.view.frame = CGRect(x: open ? 0 : -libraryWidth, y: 0, width: libraryWidth, height: size.height)
         library.view.accessibilityElementsHidden = !open
         editor.view.accessibilityElementsHidden = open

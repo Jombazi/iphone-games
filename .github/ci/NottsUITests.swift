@@ -108,6 +108,8 @@ final class NottsUITests: XCTestCase {
         app.buttons["library.open"].tap()
         let library = app.navigationBars["Notes"]
         XCTAssertTrue(library.waitForExistence(timeout: 5))
+        sleep(1)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
         XCTAssertFalse(app.buttons["Live pins"].isEnabled)
         touch(app.buttons["Settings"].firstMatch)
         let settings = app.navigationBars["Settings"]
@@ -226,16 +228,14 @@ final class NottsUITests: XCTestCase {
         pins.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
     }
-    /// Slows the slide down while CI photographs the screen, to show what is on the panel halfway and that a tap slides it.
-    @MainActor func testSlideIsPhotographed() throws {
+    /// Slows the slide down so the recording shows what is on the panel halfway and that a tap slides it.
+    @MainActor func testSlowSlideForTheRecording() throws {
         let (app, _) = launch(["-slowPanels"], typing: "Travel notes\nBring a map")
-        let marker = URL(fileURLWithPath: "/tmp/notts-shots/slide.on")
-        try Data().write(to: marker)
-        defer { try? FileManager.default.removeItem(at: marker) }
         app.buttons["library.open"].tap()
         let library = app.navigationBars["Notes"]
         XCTAssertTrue(library.waitForExistence(timeout: 15))
         sleep(2)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
         library.buttons["Done"].tap()
         XCTAssertTrue(library.waitForNonExistence(timeout: 15))
         sleep(2)

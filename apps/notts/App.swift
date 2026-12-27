@@ -333,7 +333,8 @@ struct EditorScreen: View {
         }
     }
     private func rename(_ note: VaultNote) { newPath = note.path; renaming = note }
-    private func openLibrary() { libraryVisible = true; showLibrary = true }
+    /// Focus is dropped here because a change made while SwiftUI is already updating the panel would be lost.
+    private func openLibrary() { libraryVisible = true; focused = false; showLibrary = true }
     private func closeLibrary() { restoreKeyboard = true; showLibrary = false }
     private func librarySettled(_ open: Bool) {
         libraryVisible = open
@@ -459,7 +460,9 @@ struct LibraryScreen: View, Equatable {
         .onChange(of: visible) { if !visible { searching = false; search = ""; editMode = .inactive } }
     }
     @ViewBuilder private var sections: some View {
-        let favorites = favorites
+        let favorites = favorites, groups = groups.filter { !$0.notes.isEmpty }
+        // A lone "Notes" heading would only repeat the screen title.
+        let headed = !favorites.isEmpty || groups.count > 1 || groups.first?.id != "/"
         if !favorites.isEmpty {
             Section {
                 if !collapsed.contains("Favorites") {
@@ -467,10 +470,10 @@ struct LibraryScreen: View, Equatable {
                 }
             } header: { header("Favorites", id: "Favorites") }
         }
-        ForEach(groups.filter { !$0.notes.isEmpty }) { group in
+        ForEach(groups) { group in
             Section {
-                if !collapsed.contains(group.id) { ForEach(group.notes) { row($0) } }
-            } header: { header(group.title, id: group.id) }
+                if !headed || !collapsed.contains(group.id) { ForEach(group.notes) { row($0) } }
+            } header: { if headed { header(group.title, id: group.id) } }
         }
     }
     private func header(_ title: String, id: String) -> some View {
@@ -481,7 +484,7 @@ struct LibraryScreen: View, Equatable {
                 Spacer()
                 Image(systemName: "chevron.down").rotationEffect(.degrees(closed ? -90 : 0)).accessibilityHidden(true)
             }
-            .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            .font(.subheadline.weight(.semibold)).foregroundStyle(Color(.secondaryLabel))
             .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -529,9 +532,9 @@ struct SettingsScreen: View {
         NavigationStack {
             Form {
                 Section("Vault") {
-                    LabeledContent("Address") { TextField("https://", text: $model.endpoint).keyboardType(.URL).accessibilityLabel("Address") }
-                    LabeledContent("Username") { TextField("", text: $model.username).accessibilityLabel("Username") }
-                    LabeledContent("Password") { SecureField("", text: $model.password).accessibilityLabel("Password") }
+                    LabeledContent("Address") { TextField("https://", text: $model.endpoint).keyboardType(.URL) }
+                    LabeledContent("Username") { TextField("", text: $model.username) }
+                    LabeledContent("Password") { SecureField("", text: $model.password) }
                 }
                 .multilineTextAlignment(.trailing).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Section("Editor") {

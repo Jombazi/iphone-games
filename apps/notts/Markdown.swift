@@ -94,7 +94,8 @@ enum Markdown {
             starts.append(position)
             let line = source.lineRange(for: NSRange(location: position, length: 0))
             let next = NSMaxRange(line)
-            if next <= position || next > end { break }
+            // A caret is on one line, even at the end of a text without a final line break.
+            if selection.length == 0 || next <= position || next > end { break }
             position = next
         } while position <= source.length
         func prefix(_ index: Int) -> String {

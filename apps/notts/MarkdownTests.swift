@@ -17,6 +17,8 @@ import Foundation
         precondition(apply(.bullet, "one\ntwo", 0, 7).text == "- one\n- two")
         precondition(apply(.numbered, "one\ntwo", 0, 7).text == "1. one\n2. two")
         precondition(apply(.quote, "one", 0).text == "> one")
+        precondition(apply(.checklist, "Milk", 4).text == "- [ ] Milk" && apply(.checklist, "- [ ] Milk", 10).text == "Milk")
+        precondition(apply(.heading(1), "one\ntwo", 7).text == "one\n# two" && apply(.bullet, "one\n", 4).text == "one\n- ")
         precondition(apply(.link, "name", 0, 4).text == "[name](url)")
         precondition(apply(.internalLink, "name", 0, 4).text == "[[name]]")
         precondition(apply(.strike, "x", 0, 1).text == "~~x~~")
