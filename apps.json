@@ -202,6 +202,34 @@
         "entitlements": [],
         "privacy": {}
       }
+    },
+    {
+      "name": "Notts",
+      "bundleIdentifier": "com.jombazi.notts",
+      "developerName": "Jombazi",
+      "subtitle": "Markdown notes and Live Pins.",
+      "localizedDescription": "Capture Markdown notes, keep favorites, sync with a WebDAV vault, and pin notes as Live Activities.",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
+      "tintColor": "#8042C9",
+      "category": "productivity",
+      "version": "1.0",
+      "versionDate": "2026-12-27",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-1/notts-v1.0.ipa",
+      "size": 1039466,
+      "versions": [
+        {
+          "version": "1.0",
+          "buildVersion": "1",
+          "date": "2026-12-27",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-1/notts-v1.0.ipa",
+          "size": 1039466,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      }
     }
   ],
   "news": []
