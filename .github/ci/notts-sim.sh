@@ -13,7 +13,7 @@ rm -rf "$work"; mkdir -p "$app" "$out"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 widget_min=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("widget_min_ios", "16.1"))' "$app_dir/app.json")
 sources=("$app_dir/App.swift"); [[ -f "$app_dir/Shared.swift" ]] && sources+=("$app_dir/Shared.swift")
-sources+=("$app_dir/Vault.swift" "$app_dir/Live.swift")
+sources+=("$app_dir/Vault.swift" "$app_dir/Live.swift" "$app_dir/NoteNaming.swift" "$app_dir/Markdown.swift" "$app_dir/Editor.swift" "$app_dir/Attachment.swift")
 xcrun --sdk iphonesimulator swiftc -parse-as-library -O -sdk "$sdk" \
   -target "$(uname -m)-apple-ios$widget_min-simulator" "${sources[@]}" -o "$app/$slug"
 appex=""
@@ -54,6 +54,9 @@ if appex:
                    'NSExtension': {'NSExtensionPointIdentifier': 'com.apple.widgetkit-extension'}}, open(appex + '/Info.plist', 'wb'))
 import json, os
 cfg = json.load(open(os.path.join(os.environ['APP_DIR'], 'app.json'))) if os.environ.get('APP_DIR') else {}
+info['MinimumOSVersion'] = cfg.get('min_ios', '16.0')
+if cfg.get('camera_usage'):
+    info['NSCameraUsageDescription'] = cfg['camera_usage']
 if cfg.get('url_schemes'):
     info['CFBundleURLTypes'] = [{'CFBundleURLName': bundle, 'CFBundleURLSchemes': cfg['url_schemes']}]
 if share_appex:

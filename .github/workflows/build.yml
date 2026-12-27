@@ -42,6 +42,8 @@ jobs:
           d="apps/$APP_SLUG"
           if [[ "$APP_SLUG" == notts ]]; then
             python3 "$d/test-fixture.py"
+            xcrun swiftc -O -parse-as-library "$d/Markdown.swift" "$d/MarkdownTests.swift" -o "$RUNNER_TEMP/notts-markdown-tests"
+            "$RUNNER_TEMP/notts-markdown-tests"
             xcrun swiftc -O -parse-as-library "$d/Shared.swift" "$d/PinTests.swift" -o "$RUNNER_TEMP/notts-pin-tests"
             "$RUNNER_TEMP/notts-pin-tests"
           elif compgen -G "$d/*Tests.swift" >/dev/null; then
@@ -50,16 +52,20 @@ jobs:
             "$RUNNER_TEMP/tests"
           fi
           bash scripts/build.sh unsigned "$APP_SLUG"
-      - name: Capture Notts simulator screens
+      - name: Exercise Notts in the iPhone simulator
         if: ${{ inputs.app == 'notts' && inputs.validate_only }}
-        run: bash .github/ci/notts-sim.sh notts shots 'start|' 'editor|-demo' 'settings|-demoSettings'
+        run: |
+          project=$(python3 .github/ci/notts-ui-project.py "$RUNNER_TEMP/notts-ui")
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=[d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"].startswith("iPhone")]; print(devices[0]["udid"])')
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
+          xcodebuild test -quiet -project "$project" -scheme Notts -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/notts.xcresult"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ inputs.app == 'notts' && inputs.validate_only }}
         with:
           name: notts-validation
           path: |
             dist/*.ipa
-            shots/*.png
+            ${{ runner.temp }}/notts.xcresult
       - name: Publish the unsigned app
         if: ${{ !inputs.validate_only }}
         env:

@@ -27,7 +27,7 @@ python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("app_inte
 sources=("$app_dir/App.swift")
 [[ -f "$app_dir/Shared.swift" ]] && sources+=("$app_dir/Shared.swift")
 if [[ "$slug" == notts ]]; then
-  sources+=("$app_dir/Vault.swift" "$app_dir/Live.swift")
+  sources+=("$app_dir/Vault.swift" "$app_dir/Live.swift" "$app_dir/NoteNaming.swift" "$app_dir/Markdown.swift" "$app_dir/Editor.swift" "$app_dir/Attachment.swift")
 fi
 if [[ "$app_intents" == true ]]; then
   # Opt-in (app.json "app_intents": true): Shortcuts actions need the metadata Xcode normally generates.
@@ -138,11 +138,13 @@ info = {
     'CFBundleShortVersionString': version,
     'CFBundleVersion': build,
     'CFBundleSupportedPlatforms': ['iPhoneOS'],
-    'MinimumOSVersion': '16.0',
+    'MinimumOSVersion': app_config.get('min_ios', '16.0'),
     'LSRequiresIPhoneOS': True,
     'UIDeviceFamily': [1],
     'UILaunchScreen': {},
 }
+if app_config.get('camera_usage'):
+    info['NSCameraUsageDescription'] = app_config['camera_usage']
 if icon_plist:
     with open(icon_plist, 'rb') as file:
         icon_info = plistlib.load(file)['CFBundleIcons']

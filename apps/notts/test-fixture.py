@@ -27,9 +27,11 @@ let package = Package(name: "NottsVault", platforms: [.macOS(.v12)], targets: [
     .testTarget(name: "NottsVaultTests", dependencies: ["NottsVault"])
 ])
 ''')
-        shutil.copyfile(source / "Vault.swift", root / "Sources/NottsVault/Vault.swift")
-        tests = (source / "VaultTests.swift").read_text()
-        (root / "Tests/NottsVaultTests/VaultTests.swift").write_text("@testable import NottsVault\n" + tests)
+        for name in ("Vault.swift", "NoteNaming.swift"):
+            shutil.copyfile(source / name, root / "Sources/NottsVault" / name)
+        for name in ("VaultTests.swift", "NoteNamingTests.swift"):
+            tests = (source / name).read_text()
+            (root / "Tests/NottsVaultTests" / name).write_text("@testable import NottsVault\n" + tests)
         return subprocess.run([swift, "test", "--package-path", str(root)]).returncode
 
 

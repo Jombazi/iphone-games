@@ -25,10 +25,18 @@ import Security
     private var syncing = false
     private var syncAgain = false
     private var revision = 0
+    private var lastEditAt: Date?
     private var bookmarkImported = UserDefaults.standard.bool(forKey: "bookmarksImported")
     private let demo = ProcessInfo.processInfo.arguments.contains("-demo")
 
     init() {
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-nottsUITests") {
+            store = VaultStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            favorites = []; recents = []; endpoint = ""; username = ""
+            return
+        }
+        #endif
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Notts", isDirectory: true)
         store = VaultStore(directory: dir)
         password = Self.keychainRead()
@@ -45,6 +53,15 @@ import Security
         do {
             let loaded = try await store.notes()
             guard before == revision else { return }
+            let oldPaths = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0.path) })
+            let renamed = Dictionary(uniqueKeysWithValues: loaded.compactMap { note -> (String, String)? in
+                guard let old = oldPaths[note.id], old != note.path else { return nil }
+                return (old, note.path)
+            })
+            if !renamed.isEmpty {
+                favorites = favorites.map { renamed[$0] ?? $0 }; persistFavorites()
+                recents = recents.map { renamed[$0] ?? $0 }; UserDefaults.standard.set(recents, forKey: "recents")
+            }
             notes = loaded
             if updateEditor, let id = selected, let note = loaded.first(where: { $0.id == id }) { text = note.text }
         } catch { self.error = error.localizedDescription }
@@ -52,6 +69,8 @@ import Security
     func edited(_ value: String) {
         text = value
         guard selected != nil || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        lastEditAt = Date()
+        let isNew = selected == nil
         let id = selected ?? UUID(); selected = id
         let path = notes.first(where: { $0.id == id })?.path ?? "\(id.uuidString).md"
         let item = VaultNote(id: id, path: path, text: value)
@@ -61,7 +80,10 @@ import Security
         let previous = pending
         pending = Task {
             await previous?.value
-            do { try await store.save(item) } catch { self.error = error.localizedDescription }
+            do {
+                if isNew { try await store.saveCapture(item) }
+                else { try await store.saveEditedText(id: id, text: value) }
+            } catch { self.error = error.localizedDescription }
         }
     }
     func flush() async { await pending?.value }
@@ -83,12 +105,11 @@ import Security
     }
     func persistFavorites() { UserDefaults.standard.set(favorites, forKey: "favorites") }
     func rename(_ note: VaultNote, path: String) {
-        var item = note; item.path = path
         let previous = pending
         pending = Task {
             await previous?.value
             do {
-                try await store.save(item)
+                try await store.rename(id: note.id, path: path)
                 favorites = favorites.map { $0 == note.path ? path : $0 }; persistFavorites()
                 recents = recents.map { $0 == note.path ? path : $0 }; UserDefaults.standard.set(recents, forKey: "recents")
                 await reloadAfterWrite()
@@ -133,16 +154,26 @@ import Security
         repeat {
             syncAgain = false
             await flush()
-            do { try await store.sync(config: config, password: password); await reload() }
+            let editingID = lastEditAt.map { Date().timeIntervalSince($0) < 2 } == true ? selected : nil
+            await store.setActiveCapture(editingID)
+            let excluded = Set(editingID.map { [$0] } ?? [])
+            do { try await store.sync(config: config, password: password, excludingCaptureIDs: excluded); await reload() }
             catch { self.error = error.localizedDescription }
         } while syncAgain
         syncing = false
     }
-    func addAttachment(_ data: Data, name: String) async {
-        let safeName = URL(fileURLWithPath: name).lastPathComponent
-        let path = "_attachments/\(UUID().uuidString)-\(safeName)"
-        do { try await store.saveAttachment(data, at: path); edited(text + (text.isEmpty ? "" : "\n") + "![[\(path)]]") }
-        catch { self.error = error.localizedDescription }
+    func storeAttachments(_ items: [NottsAttachment]) async throws -> String {
+        let forbidden = CharacterSet(charactersIn: "\\/:*?\"<>|[]#").union(.controlCharacters)
+        var links: [String] = []
+        for item in items {
+            let base = URL(fileURLWithPath: item.name).lastPathComponent
+            let safe = base.components(separatedBy: forbidden).joined(separator: "-").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            let name = safe.isEmpty ? "Attachment" : safe
+            let path = "_attachments/\(UUID().uuidString)/\(name)"
+            try await store.saveAttachment(item.data, at: path)
+            links.append((item.isImage || name.lowercased().hasSuffix(".pdf") ? "!" : "") + "[[\(path)|\(name)]]")
+        }
+        return links.joined(separator: "\n")
     }
     func pinPhoto(for note: VaultNote) async -> Data? {
         for path in NoteAttachments.paths(note.text) {
@@ -173,30 +204,44 @@ struct EditorScreen: View {
     @EnvironmentObject var model: NotesModel
     @Environment(\.scenePhase) private var phase
     @StateObject private var live = LiveBridge()
+    @StateObject private var editing = NottsEditingSession()
     @AppStorage("idleSeconds") private var idleSeconds = 300.0
+    @AppStorage("sourceMode") private var sourceMode = false
     @State private var inactiveAt: Date?
     @State private var showLibrary = false
     @State private var showSettings = ProcessInfo.processInfo.arguments.contains("-demoSettings")
     @State private var showPins = false
-    @State private var showImporter = false
+    @State private var attachmentAction: NottsAttachmentAction?
+    @State private var inlineImages: [String: UIImage] = [:]
+    @State private var restoreKeyboard = false
     @State private var showAttachments = false
     @State private var focused = true
     private var current: VaultNote? { model.notes.first { $0.id == model.selected } }
     var body: some View {
         NavigationStack {
-            NoteField(text: Binding(get: { model.text }, set: { model.edited($0) }), focused: $focused, onPasteImage: { data in Task { await model.addAttachment(data, name: "image.png") } })
+            NottsEditor(
+                text: Binding(get: { model.text }, set: { model.edited($0) }), focused: $focused,
+                session: editing, sourceMode: sourceMode,
+                onPasteImage: { data in addAttachments([NottsAttachment(name: "Pasted Image.png", data: data, isImage: true)]) },
+                onOpenLibrary: openLibrary, onAttach: { attachmentAction = $0 }, inlineImages: inlineImages
+            )
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) { Button { showLibrary = true } label: { Image(systemName: "sidebar.left") }.accessibilityLabel("Library") }
+                    ToolbarItem(placement: .topBarLeading) { Button(action: openLibrary) { Image(systemName: "sidebar.left") }.accessibilityLabel("Library").accessibilityIdentifier("library.open") }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button { editing.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                            .disabled(!editing.canUndo).accessibilityLabel("Undo").accessibilityIdentifier("editor.undo")
+                        Button { editing.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                            .disabled(!editing.canRedo).accessibilityLabel("Redo").accessibilityIdentifier("editor.redo")
                         if let note = current {
                             Button { model.favorite(note) } label: { Image(systemName: model.favorites.contains(note.path) ? "star.fill" : "star") }.accessibilityLabel("Favorite")
                             Button { Task { await model.flush(); do { try await live.pin(note, source: nil, imageData: await model.pinPhoto(for: note)) } catch { model.error = error.localizedDescription } } } label: { Image(systemName: "pin") }.accessibilityLabel("Pin")
                         }
                         Menu {
                             Button { model.newNote(); focused = true } label: { Label("New note", systemImage: "square.and.pencil") }
-                            Button { showImporter = true } label: { Label("Add attachment", systemImage: "paperclip") }
+                            Button { attachmentAction = .file } label: { Label("Attach File", systemImage: "paperclip") }
                             Button { showAttachments = true } label: { Label("Attachments", systemImage: "photo") }
+                            Button { sourceMode.toggle() } label: { Label(sourceMode ? "Live Preview" : "Source", systemImage: "text.alignleft") }
                             Button { showPins = true } label: { Label("Live pins", systemImage: "pin") }
                             Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
                         } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
@@ -204,7 +249,7 @@ struct EditorScreen: View {
                 }
                 .task(id: phase) {
                     guard phase == .active else { return }
-                    if let last = inactiveAt, Date().timeIntervalSince(last) >= idleSeconds { model.newNote(); focused = true }
+                    if attachmentAction == nil, let last = inactiveAt, Date().timeIntervalSince(last) >= idleSeconds { model.newNote(); focused = true }
                     inactiveAt = nil
                     while !Task.isCancelled {
                         await reconcileAndSync()
@@ -212,6 +257,7 @@ struct EditorScreen: View {
                     }
                 }
                 .task(id: model.text) {
+                    await loadInlineImages()
                     guard phase == .active else { return }
                     do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
                     guard !Task.isCancelled else { return }
@@ -223,20 +269,60 @@ struct EditorScreen: View {
                     Task { await reconcile(updateEditor: true) }
                 }
                 .onOpenURL { url in Task { do { await model.flush(); if let id = try await live.handle(url, store: model.store) { await model.reload(); if let note = model.notes.first(where: { $0.id == id }) { model.open(note) } } } catch { model.error = error.localizedDescription } } }
-                .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data]) { result in
-                    switch result {
-                    case .success(let url):
-                        let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
-                        do { let data = try Data(contentsOf: url); Task { await model.addAttachment(data, name: url.lastPathComponent) } } catch { model.error = error.localizedDescription }
-                    case .failure(let error): model.error = error.localizedDescription
+                .onChange(of: model.selected) { old, new in
+                    if old != nil || model.text.isEmpty { editing.reset() }
+                    if old != new { inlineImages = [:] }
+                }
+                .sheet(item: $attachmentAction) { action in
+                    NottsAttachmentSheet(action: action) { result in
+                        attachmentAction = nil
+                        switch result {
+                        case .success(let items): addAttachments(items)
+                        case .failure(let error): model.error = error.localizedDescription
+                        }
                     }
                 }
-                .sheet(isPresented: $showLibrary) { LibraryScreen().environmentObject(model) }
+                .sheet(isPresented: $showLibrary, onDismiss: { if restoreKeyboard { focused = true }; restoreKeyboard = false }) {
+                    LibraryScreen().environmentObject(model)
+                }
                 .sheet(isPresented: $showSettings, onDismiss: { Task { await reconcileAndSync() } }) { SettingsScreen().environmentObject(model) }
                 .sheet(isPresented: $showPins) { LivePinsScreen(bridge: live) }
                 .sheet(isPresented: $showAttachments) { AttachmentsScreen(text: model.text, notePath: current?.path ?? "", store: model.store) }
                 .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("OK") { model.error = nil } } message: { Text(model.error ?? "") }
         }
+    }
+    private func openLibrary() {
+        guard !showLibrary else { return }
+        restoreKeyboard = focused
+        focused = false
+        showLibrary = true
+    }
+    private func addAttachments(_ items: [NottsAttachment]) {
+        guard !items.isEmpty else { return }
+        let destination = model.selected
+        Task {
+            do {
+                let links = try await model.storeAttachments(items)
+                if model.selected == destination { editing.insert("\n" + links + "\n") }
+                else if let destination,
+                        let note = try await model.store.notes().first(where: { $0.id == destination }) {
+                    try await model.store.saveEditedText(id: destination, text: note.text + "\n" + links + "\n")
+                    await model.reload()
+                }
+                await loadInlineImages()
+                await reconcileAndSync()
+            } catch { model.error = error.localizedDescription }
+        }
+    }
+    private func loadInlineImages() async {
+        let body = model.text, path = current?.path ?? ""
+        var loaded: [String: UIImage] = [:]
+        for ref in NoteAttachments.paths(body) {
+            if Task.isCancelled { return }
+            if let data = try? await NoteAttachments.data(ref, relativeTo: path, store: model.store),
+               let image = UIImage(data: data) { loaded[ref] = image }
+        }
+        if !Task.isCancelled && body == model.text { inlineImages = loaded }
     }
     @discardableResult private func reconcile(updateEditor: Bool) async -> Bool {
         await model.flush()
@@ -248,6 +334,7 @@ struct EditorScreen: View {
         await model.importBookmarksOnce()
         await model.sync()
         if let note = current { await live.refresh(note) }
+        await loadInlineImages()
     }
 }
 
@@ -284,7 +371,7 @@ struct LibraryScreen: View {
         }
     }
     func row(_ note: VaultNote) -> some View {
-        Button { model.open(note); dismiss() } label: { Text(note.path).lineLimit(2) }
+        Button { if model.selected != note.id { model.open(note) }; dismiss() } label: { Text(NoteNaming.display(note)).lineLimit(2) }
             .contextMenu {
                 Button { model.favorite(note) } label: { Label("Favorite", systemImage: "star") }
                 Button { renameNote = note; path = note.path } label: { Label("Rename", systemImage: "pencil") }
@@ -313,12 +400,15 @@ struct SettingsScreen: View {
 
 private enum NoteAttachments {
     static func paths(_ text: String) -> [String] {
-        let patterns = ["!\\[\\[([^\\]]+)\\]\\]", "!\\[[^\\]]*\\]\\(([^)]+)\\)"]
+        let patterns = ["!\\[\\[([^\\]]+)\\]\\]", "\\[\\[(_attachments/[^\\]]+)\\]\\]", "!?\\[[^\\]]*\\]\\(([^)]+)\\)"]
         let ns = text as NSString
         var seen = Set<String>()
         return patterns.flatMap { pattern in
             (try? NSRegularExpression(pattern: pattern))?.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range(at: 1)) } ?? []
-        }.filter { seen.insert($0).inserted }
+        }.filter { ref in
+            let base = ref.split(separator: "|", maxSplits: 1).first.map(String.init) ?? ref
+            return !base.contains(":") && !base.lowercased().hasSuffix(".md") && seen.insert(ref).inserted
+        }
     }
     static func data(_ reference: String, relativeTo notePath: String, store: VaultStore) async throws -> Data? {
         guard let target = reference.split(separator: "|", maxSplits: 1).first?.removingPercentEncoding,
@@ -342,338 +432,50 @@ struct AttachmentsScreen: View {
     let store: VaultStore
     @Environment(\.dismiss) private var dismiss
     @State private var images: [String: UIImage] = [:]
+    @State private var preview: Preview?
+    @State private var previewError: String?
+    struct Preview: Identifiable { let id = UUID(); let directory: URL; let url: URL }
     var paths: [String] { NoteAttachments.paths(text) }
     var body: some View {
         NavigationStack {
             List(paths, id: \.self) { path in
-                VStack(alignment: .leading) {
-                    Text(path)
-                    if let image = images[path] { Image(uiImage: image).resizable().scaledToFit() }
+                Button { Task { await open(path) } } label: {
+                    VStack(alignment: .leading) {
+                        Text(path.split(separator: "|").last?.description ?? path)
+                        if let image = images[path] { Image(uiImage: image).resizable().scaledToFit() }
+                    }
                 }
             }.navigationTitle("Attachments")
                 .toolbar { Button("Done") { dismiss() } }
                 .task { for path in paths { if let data = try? await NoteAttachments.data(path, relativeTo: notePath, store: store), let image = UIImage(data: data) { images[path] = image } } }
+                .sheet(item: $preview, onDismiss: cleanPreview) { item in NottsFilePreview(url: item.url) }
+                .alert("Error", isPresented: Binding(get: { previewError != nil }, set: { if !$0 { previewError = nil } })) {
+                    Button("OK") { previewError = nil }
+                } message: { Text(previewError ?? "") }
         }
+    }
+    @State private var previewDirectory: URL?
+    private func cleanPreview() {
+        if let directory = previewDirectory { try? FileManager.default.removeItem(at: directory) }
+        previewDirectory = nil
+    }
+    private func open(_ reference: String) async {
+        do {
+            guard let data = try await NoteAttachments.data(reference, relativeTo: notePath, store: store) else {
+                previewError = "Attachment not available offline."
+                return
+            }
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("NottsPreview-\(UUID().uuidString)", isDirectory: true)
+            let original = reference.split(separator: "|").first.map(String.init) ?? "Attachment"
+            let name = URL(fileURLWithPath: original.removingPercentEncoding ?? original).lastPathComponent
+            let safe = name == "." || name == ".." || name.isEmpty ? "Attachment" : name
+            let url = dir.appendingPathComponent(safe, isDirectory: false)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            do { try data.write(to: url, options: .atomic) }
+            catch { try? FileManager.default.removeItem(at: dir); throw error }
+            previewDirectory = dir
+            preview = Preview(directory: dir, url: url)
+        } catch { previewError = error.localizedDescription }
     }
 }
-struct NoteStyle: Equatable {
-    var size: CGFloat = 17
-    var ink = UIColor.label
-    var accent = UIColor(red: 1.0, green: 0.624, blue: 0.102, alpha: 1)
-    var centered = false
-
-    init() {}
-    var font: UIFont { .systemFont(ofSize: size, weight: .semibold) }
-    var attributes: [NSAttributedString.Key: Any] {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = centered ? .center : .natural
-        paragraph.paragraphSpacing = size * 0.22
-        return [.font: font, .foregroundColor: ink, .paragraphStyle: paragraph]
-    }
-}
-
-
-struct NoteField: UIViewRepresentable {
-    @Binding var text: String
-    @Binding var focused: Bool
-    var style = NoteStyle()
-    var onPasteImage: ((Data) -> Void)? = nil
-
-    /// Accepts pasted images (handed to `onPasteImage`) as well as text.
-    final class PasteView: UITextView {
-        var onPasteImage: ((Data) -> Void)?
-
-        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-            if action == #selector(paste(_:)) && onPasteImage != nil && UIPasteboard.general.hasImages { return true }
-            return super.canPerformAction(action, withSender: sender)
-        }
-
-        override func paste(_ sender: Any?) {
-            let board = UIPasteboard.general
-            if let onPasteImage, board.hasImages, let data = board.data(forPasteboardType: UTType.image.identifier)
-                ?? board.image?.jpegData(compressionQuality: 0.9) {
-                onPasteImage(data)
-            }
-            if board.hasStrings { super.paste(sender) }
-        }
-    }
-
-    /// A checkbox inside the text; stands for `- [ ]` or `- [x]`.
-    final class Box: NSTextAttachment {
-        let done: Bool
-
-        init(done: Bool, style: NoteStyle) {
-            self.done = done
-            super.init(data: nil, ofType: nil)
-            let config = UIImage.SymbolConfiguration(pointSize: style.font.pointSize * 1.05, weight: .semibold)
-            let symbol = UIImage(systemName: done ? "checkmark.square.fill" : "square", withConfiguration: config)
-            image = symbol?.withTintColor(done ? style.accent : style.ink.withAlphaComponent(0.8), renderingMode: .alwaysOriginal)
-            let size = image?.size ?? .zero
-            bounds = CGRect(x: 0, y: (style.font.capHeight - size.height) / 2, width: size.width, height: size.height)
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-    }
-
-    static func box(_ done: Bool, _ style: NoteStyle) -> NSAttributedString {
-        let box = NSMutableAttributedString(attachment: Box(done: done, style: style))
-        box.addAttributes(style.attributes, range: NSRange(location: 0, length: box.length))
-        return box
-    }
-
-    /// Note text → text box contents.
-    static func styled(_ text: String, _ style: NoteStyle) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let attributes = style.attributes
-        for (index, line) in text.components(separatedBy: "\n").enumerated() {
-            if index > 0 { out.append(NSAttributedString(string: "\n", attributes: attributes)) }
-            if let item = Pin.item(line) {
-                out.append(box(item.done, style))
-                out.append(NSAttributedString(string: " " + item.text, attributes: attributes))
-            } else {
-                out.append(NSAttributedString(string: line, attributes: attributes))
-            }
-        }
-        updateCompletionStyles(in: out)
-        return out
-    }
-
-    static func updateCompletionStyles(in text: NSMutableAttributedString) {
-        let full = NSRange(location: 0, length: text.length)
-        guard full.length > 0 else { return }
-        let string = text.string as NSString
-        var completed: [NSRange] = []
-        text.enumerateAttribute(.attachment, in: full) { attachment, range, _ in
-            guard let box = attachment as? Box, box.done else { return }
-            for index in range.location..<NSMaxRange(range)
-                where index == 0 || string.character(at: index - 1) == 10 {
-                var end = 0
-                string.getLineStart(nil, end: nil, contentsEnd: &end, for: NSRange(location: index, length: 0))
-                if end > index + 1 { completed.append(NSRange(location: index + 1, length: end - index - 1)) }
-            }
-        }
-        text.beginEditing()
-        text.removeAttribute(.strikethroughStyle, range: full)
-        for range in completed { text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range) }
-        text.endEditing()
-    }
-
-    /// Text box contents → note text.
-    static func plain(_ styled: NSAttributedString) -> String {
-        var out = ""
-        let string = styled.string as NSString
-        styled.enumerateAttribute(.attachment, in: NSRange(location: 0, length: styled.length)) { value, range, _ in
-            if let box = value as? Box {
-                // Only a box at the start of a line is an item; a box merged into a line is dropped.
-                for index in range.location..<NSMaxRange(range)
-                    where index == 0 || string.character(at: index - 1) == 10 {
-                    out += box.done ? "- [x]" : "- [ ]"
-                }
-            } else {
-                out += string.substring(with: range).replacingOccurrences(of: "\u{FFFC}", with: "")
-            }
-        }
-        return out
-    }
-
-    func makeUIView(context: Context) -> UITextView {
-        let view = PasteView()
-        view.onPasteImage = onPasteImage
-        view.backgroundColor = .clear
-        view.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
-        view.keyboardAppearance = .default
-        view.autocapitalizationType = .sentences
-        view.alwaysBounceVertical = false
-        view.delegate = context.coordinator
-        view.accessibilityLabel = "Note"
-        view.tintColor = style.ink
-        view.attributedText = Self.styled(text, style)
-        view.typingAttributes = style.attributes
-        context.coordinator.applied = style
-
-        let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
-        bar.barStyle = .black
-        let checklist = UIBarButtonItem(image: UIImage(systemName: "checklist"), style: .plain,
-                                        target: context.coordinator, action: #selector(Coordinator.checklist))
-        checklist.tintColor = UIColor(red: 1.0, green: 0.624, blue: 0.102, alpha: 1)
-        checklist.accessibilityLabel = "Checklist"
-        bar.items = [checklist, UIBarButtonItem(systemItem: .flexibleSpace)]
-        bar.sizeToFit()
-        view.inputAccessoryView = bar
-
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
-        tap.delegate = context.coordinator
-        view.addGestureRecognizer(tap)
-        context.coordinator.view = view
-        return view
-    }
-
-    func updateUIView(_ view: UITextView, context: Context) {
-        context.coordinator.parent = self
-        let restyle = context.coordinator.applied != style
-        if view.markedTextRange == nil && (restyle || Self.plain(view.attributedText) != text) {
-            let selection = view.selectedRange
-            view.attributedText = Self.styled(text, style)
-            view.typingAttributes = style.attributes
-            view.tintColor = style.ink
-            context.coordinator.applied = style
-            view.selectedRange = NSRange(location: min(selection.location, view.textStorage.length), length: min(selection.length, max(0, view.textStorage.length - min(selection.location, view.textStorage.length))))
-        }
-        if !focused && view.isFirstResponder { view.resignFirstResponder() }
-        if focused && !view.isFirstResponder { DispatchQueue.main.async { view.becomeFirstResponder() } }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
-        var parent: NoteField
-        var applied: NoteStyle?
-        weak var view: UITextView?
-        var style: NoteStyle { parent.style }
-        init(_ parent: NoteField) { self.parent = parent }
-
-        /// Sends the text up; typed or pasted `- [ ]` become boxes.
-        func changed(_ view: UITextView) {
-            let text = NoteField.plain(view.attributedText)
-            if view.markedTextRange == nil {
-                let styled = NoteField.styled(text, style)
-                if styled.length != view.attributedText.length {
-                    var selection = view.selectedRange
-                    selection.location = max(0, min(styled.length, selection.location - (view.attributedText.length - styled.length)))
-                    selection.length = 0
-                    view.attributedText = styled
-                    view.selectedRange = selection
-                } else {
-                    NoteField.updateCompletionStyles(in: view.textStorage)
-                }
-            }
-            view.typingAttributes = style.attributes
-            parent.text = text
-        }
-
-        func textViewDidChange(_ view: UITextView) { changed(view) }
-
-        func textViewDidChangeSelection(_ view: UITextView) {
-            if view.markedTextRange == nil { view.typingAttributes = style.attributes }
-        }
-
-        func textViewDidBeginEditing(_ view: UITextView) { parent.focused = true }
-        func textViewDidEndEditing(_ view: UITextView) { parent.focused = false }
-
-        func isBox(_ view: UITextView, _ index: Int) -> Bool {
-            index >= 0 && index < view.textStorage.length && view.textStorage.attribute(.attachment, at: index, effectiveRange: nil) is Box
-        }
-
-        /// Return on an item starts a new item; Return on an empty item ends the list.
-        /// Backspace next to a box removes the box and its space together, leaving a plain line.
-        func removeBox(_ view: UITextView, deleting range: NSRange) -> Bool {
-            guard range.length == 1 else { return false }
-            let storage = view.textStorage
-            let string = storage.string as NSString
-            let at = range.location
-            func space(_ index: Int) -> Int { index < string.length && string.character(at: index) == 32 ? 1 : 0 }
-            var cut: NSRange
-            if isBox(view, at) {                                         // the box itself
-                cut = NSRange(location: at, length: 1 + space(at + 1))
-            } else if string.character(at: at) == 32 && isBox(view, at - 1) {   // the space after it
-                cut = NSRange(location: at - 1, length: 2)
-            } else if string.character(at: at) == 10 && isBox(view, at + 1) {   // joining an item line upward
-                cut = NSRange(location: at, length: 2 + space(at + 2))
-            } else {
-                return false
-            }
-            storage.deleteCharacters(in: cut)
-            view.selectedRange = NSRange(location: cut.location, length: 0)
-            changed(view)
-            return true
-        }
-
-        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText string: String) -> Bool {
-            if string.isEmpty, view.markedTextRange == nil, removeBox(view, deleting: range) { return false }
-            guard string == "\n", range.length == 0, view.markedTextRange == nil else { return true }
-            let storage = view.textStorage
-            let line = (storage.string as NSString).lineRange(for: NSRange(location: range.location, length: 0))
-            guard isBox(view, line.location), range.location > line.location else { return true }
-            let content = (storage.string as NSString).substring(with: line)
-                .replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if content.isEmpty {
-                let end = (storage.string as NSString).substring(with: line).hasSuffix("\n") ? line.length - 1 : line.length
-                storage.replaceCharacters(in: NSRange(location: line.location, length: end), with: "")
-                view.selectedRange = NSRange(location: line.location, length: 0)
-            } else {
-                let insert = NSMutableAttributedString(string: "\n", attributes: style.attributes)
-                insert.append(NoteField.box(false, style))
-                insert.append(NSAttributedString(string: " ", attributes: style.attributes))
-                storage.replaceCharacters(in: range, with: insert)
-                view.selectedRange = NSRange(location: range.location + insert.length, length: 0)
-            }
-            changed(view)
-            return false
-        }
-
-        /// Keyboard bar: makes the selected lines checklist items, or plain lines if they all are.
-        @objc func checklist() {
-            guard let view else { return }
-            let storage = view.textStorage
-            let string = storage.string as NSString
-            let lines = string.lineRange(for: view.selectedRange)
-            var starts: [Int] = []
-            var location = lines.location
-            repeat {
-                let line = string.lineRange(for: NSRange(location: location, length: 0))
-                starts.append(line.location)
-                location = NSMaxRange(line)
-            } while location < NSMaxRange(lines)
-            let adding = starts.contains { !isBox(view, $0) }
-            var selection = view.selectedRange
-            for start in starts.reversed() {
-                if adding && !isBox(view, start) {
-                    let insert = NSMutableAttributedString(attributedString: NoteField.box(false, style))
-                    insert.append(NSAttributedString(string: " ", attributes: style.attributes))
-                    storage.insert(insert, at: start)
-                    if start <= selection.location { selection.location += insert.length }
-                    else if start < NSMaxRange(selection) { selection.length += insert.length }
-                } else if !adding {
-                    let length = start + 1 < storage.length && (storage.string as NSString).character(at: start + 1) == 32 ? 2 : 1
-                    storage.deleteCharacters(in: NSRange(location: start, length: length))
-                    if start < selection.location { selection.location -= min(length, selection.location - start) }
-                    else if start < NSMaxRange(selection) { selection.length = max(0, selection.length - length) }
-                }
-            }
-            view.selectedRange = selection
-            changed(view)
-        }
-
-        /// The box under a tap, if any.
-        func box(at point: CGPoint, in view: UITextView) -> Int? {
-            guard let position = view.closestPosition(to: point) else { return nil }
-            let offset = view.offset(from: view.beginningOfDocument, to: position)
-            for index in [offset, offset - 1] where isBox(view, index) {
-                guard let start = view.position(from: view.beginningOfDocument, offset: index),
-                      let end = view.position(from: start, offset: 1),
-                      let range = view.textRange(from: start, to: end) else { continue }
-                if view.firstRect(for: range).insetBy(dx: -12, dy: -8).contains(point) { return index }
-            }
-            return nil
-        }
-
-        @objc func tapped(_ gesture: UITapGestureRecognizer) {
-            guard let view, let index = box(at: gesture.location(in: view), in: view),
-                  let box = view.textStorage.attribute(.attachment, at: index, effectiveRange: nil) as? Box else { return }
-            let selection = view.selectedRange
-            view.textStorage.replaceCharacters(in: NSRange(location: index, length: 1), with: NoteField.box(!box.done, style))
-            view.selectedRange = selection
-            changed(view)
-        }
-
-        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-            guard let view else { return false }
-            return box(at: gesture.location(in: view), in: view) != nil
-        }
-
-        func gestureRecognizer(_ gesture: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-    }
-}
-
 #endif

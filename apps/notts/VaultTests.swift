@@ -2,6 +2,85 @@ import XCTest
 import Foundation
 
 final class VaultTests: XCTestCase {
+    func testCaptureTitleSurvivesReopenAndAvoidsRemoteCollision() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id = UUID()
+        let original = VaultNote(id: id, path: "\(id.uuidString).md", text: "# Hello\nbody")
+        try await VaultStore(directory: dir).saveCapture(original)
+        let store = VaultStore(directory: dir)
+        try await store.prepareCaptureNames(remotePaths: ["HELLO.md"], excluding: [id])
+        let excluded = try await store.notes()
+        XCTAssertEqual(excluded, [original])
+        try await store.prepareCaptureNames(remotePaths: ["HELLO.md"], excluding: [])
+        let named = try await store.notes()
+        XCTAssertEqual(named.first?.path, "Hello (2).md")
+        XCTAssertEqual(named.first?.id, id)
+        try await store.saveEditedText(id: id, text: "# Changed\nbody")
+        try await store.prepareCaptureNames(remotePaths: [], excluding: [])
+        let edited = try await store.notes()
+        XCTAssertEqual(edited.first?.path, "Hello (2).md")
+        XCTAssertEqual(edited.first?.text, "# Changed\nbody")
+    }
+
+    func testManualRenameAndLegacyUUIDRemainUntouched() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = VaultStore(directory: dir)
+        let oldID = UUID(), newID = UUID()
+        let old = VaultNote(id: oldID, path: "\(oldID.uuidString).md", text: "Legacy")
+        let capture = VaultNote(id: newID, path: "\(newID.uuidString).md", text: "New")
+        try await store.save(old)
+        try await store.saveCapture(capture)
+        try await store.save(VaultNote(id: newID, path: "Manual.md", text: "New"))
+        try await store.prepareCaptureNames(remotePaths: [], excluding: [])
+        try await store.saveEditedText(id: newID, text: "Manual content changed")
+        let notes = try await VaultStore(directory: dir).notes()
+        XCTAssertTrue(notes.contains(old))
+        XCTAssertTrue(notes.contains(VaultNote(id: newID, path: "Manual.md", text: "Manual content changed")))
+    }
+
+    func testCaptureOpenedDuringSyncPreparationStaysUnnamed() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = VaultStore(directory: dir)
+        let id = UUID()
+        let note = VaultNote(id: id, path: "\(id.uuidString).md", text: "Typing")
+        try await store.saveCapture(note)
+        await store.setActiveCapture(id)
+        try await store.prepareCaptureNames(remotePaths: [], excluding: [])
+        let whileActive = try await store.notes()
+        XCTAssertEqual(whileActive, [note])
+        await store.setActiveCapture(nil)
+        try await store.prepareCaptureNames(remotePaths: [], excluding: [])
+        let complete = try await store.notes()
+        XCTAssertEqual(complete.first?.path, "Typing.md")
+    }
+
+    func testCaseInsensitiveDuplicateIsRejected() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = VaultStore(directory: dir)
+        try await store.save(VaultNote(path: "Note.md", text: "one"))
+        do {
+            try await store.save(VaultNote(path: "note.MD", text: "two"))
+            XCTFail("case-insensitive duplicate accepted")
+        } catch VaultError.duplicatePath { } catch { XCTFail("unexpected error: \(error)") }
+    }
+
+    func testExplicitRenameToSameUUIDCancelsAutomaticNaming() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = VaultStore(directory: dir)
+        let id = UUID()
+        let note = VaultNote(id: id, path: "\(id.uuidString).md", text: "Not a filename")
+        try await store.saveCapture(note)
+        try await store.rename(id: id, path: note.path)
+        try await store.prepareCaptureNames(remotePaths: [], excluding: [])
+        let notes = try await store.notes()
+        XCTAssertEqual(notes, [note])
+    }
+
     func testNamespacedDAVListingAndForeignHrefRejection() throws {
         let root = URL(string: "https://example.invalid/vault/")!
         let selfEntry = "<x:response><x:href>/vault/</x:href><x:propstat><x:prop><x:resourcetype><x:collection/></x:resourcetype></x:prop><x:status>HTTP/1.1 200 OK</x:status></x:propstat></x:response>"

@@ -119,7 +119,7 @@ import UniformTypeIdentifiers
                 body += (body.isEmpty ? "" : "\n") + "![image](\(path))"
             }
             let note = VaultNote(id: id, path: "\(id.uuidString).md", text: body)
-            try await store.save(note)
+            try await store.saveCapture(note)
             try await pin(note, source: link.back, imageData: data)
             result = id
         case .unpin(let source): try await remove(where: { source == nil || $0.source == source })

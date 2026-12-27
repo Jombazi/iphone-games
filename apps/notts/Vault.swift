@@ -32,6 +32,8 @@ private struct NoteRecord: Codable {
     var etag: String?
     var dirty: Bool
     var revision: UUID = UUID()
+    // Absent in pre-1.1 journals: only explicit new captures are eligible.
+    var pendingCaptureTitle: Bool?
 }
 private struct AttachmentRecord: Codable {
     var path: String
@@ -66,8 +68,11 @@ actor VaultStore {
     private let directory: URL
     private var journal: Journal?
     private var syncing = false
+    private var activeCapture: UUID?
 
     init(directory: URL) { self.directory = directory }
+
+    func setActiveCapture(_ id: UUID?) { activeCapture = id }
 
     private func load() throws -> Journal {
         if let journal = journal { return journal }
@@ -106,8 +111,12 @@ actor VaultStore {
     func save(_ note: VaultNote) throws {
         guard validPath(note.path, markdown: true) else { throw VaultError.invalidPath }
         var state = try load()
-        guard !state.notes.contains(where: { $0.note.path == note.path && $0.note.id != note.id }),
-              !state.attachments.contains(where: { $0.path == note.path }) else { throw VaultError.duplicatePath }
+        let key = NoteNaming.pathKey(note.path)
+        let samePath = state.notes.contains(where: { $0.note.id == note.id && $0.note.path == note.path })
+        if !samePath {
+            guard !state.notes.contains(where: { NoteNaming.pathKey($0.note.path) == key && $0.note.id != note.id }),
+                  !state.attachments.contains(where: { NoteNaming.pathKey($0.path) == key }) else { throw VaultError.duplicatePath }
+        }
         // Reusing a deleted name cancels that tombstone; reconciliation will
         // preserve both the new local note and any existing remote version.
         state.deletions.removeAll { $0.path == note.path }
@@ -118,10 +127,68 @@ actor VaultStore {
                 if let etag = old.etag { state.deletions.append(Deletion(path: old.note.path, etag: etag)) }
                 state.notes[i] = NoteRecord(note: note, etag: nil, dirty: true)
             } else {
-                state.notes[i] = NoteRecord(note: note, etag: old.etag, dirty: true)
+                state.notes[i] = NoteRecord(note: note, etag: old.etag, dirty: true, pendingCaptureTitle: old.pendingCaptureTitle)
             }
         } else { state.notes.append(NoteRecord(note: note, etag: nil, dirty: true)) }
         try persist(state)
+    }
+
+    // Call exactly once for a genuinely new UUID capture, never for imports.
+    func saveCapture(_ note: VaultNote) throws {
+        guard note.path.lowercased() == (note.id.uuidString + ".md").lowercased() else { throw VaultError.invalidPath }
+        var state = try load()
+        let key = NoteNaming.pathKey(note.path)
+        guard !state.notes.contains(where: { $0.note.id == note.id || NoteNaming.pathKey($0.note.path) == key }),
+              !state.attachments.contains(where: { NoteNaming.pathKey($0.path) == key }),
+              !state.deletions.contains(where: { NoteNaming.pathKey($0.path) == key }) else { throw VaultError.duplicatePath }
+        state.notes.append(NoteRecord(note: note, etag: nil, dirty: true, pendingCaptureTitle: true))
+        try persist(state)
+    }
+
+    // The editor may have queued an old path before sync or manual rename.
+    func saveEditedText(id: UUID, text: String) throws {
+        let state = try load()
+        guard var note = state.notes.first(where: { $0.note.id == id })?.note else { throw VaultError.invalidPath }
+        note.text = text
+        try save(note)
+    }
+
+    // Explicit renames, including keeping the UUID filename, opt out forever.
+    func rename(id: UUID, path: String) throws {
+        var state = try load()
+        guard let i = state.notes.firstIndex(where: { $0.note.id == id }) else { throw VaultError.invalidPath }
+        if state.notes[i].note.path == path {
+            if state.notes[i].pendingCaptureTitle == true {
+                state.notes[i].pendingCaptureTitle = nil
+                state.notes[i].revision = UUID()
+                try persist(state)
+            }
+        } else {
+            var note = state.notes[i].note
+            note.path = path
+            try save(note)
+        }
+    }
+
+    // sync invokes this only after the remote listing has been verified.
+    func prepareCaptureNames(remotePaths: [String], excluding: Set<UUID>) throws {
+        var state = try load()
+        var occupied = remotePaths + state.notes.map { $0.note.path } + state.attachments.map { $0.path } + state.deletions.map { $0.path }
+        var changed = false
+        for i in state.notes.indices {
+            let record = state.notes[i]
+            guard record.pendingCaptureTitle == true, record.etag == nil, record.dirty,
+                  !excluding.contains(record.note.id), record.note.id != activeCapture,
+                  record.note.path.lowercased() == (record.note.id.uuidString + ".md").lowercased(),
+                  let stem = NoteNaming.fileStem(record.note.text) else { continue }
+            let path = NoteNaming.availablePath(stem: stem, occupied: occupied)
+            state.notes[i].note.path = path
+            state.notes[i].pendingCaptureTitle = nil
+            state.notes[i].revision = UUID()
+            occupied.append(path)
+            changed = true
+        }
+        if changed { try persist(state) }
     }
 
     func remove(_ id: UUID) throws {
@@ -154,7 +221,7 @@ actor VaultStore {
         }
     }
 
-    func sync(config: VaultConfig, password: String) async throws {
+    func sync(config: VaultConfig, password: String, excludingCaptureIDs: Set<UUID> = []) async throws {
         guard !syncing else { throw VaultError.busy }
         syncing = true
         defer { syncing = false }
@@ -203,18 +270,23 @@ actor VaultStore {
                 if state.deletions.contains(where: { $0.path == item.path }) { continue }
                 if let i = state.notes.firstIndex(where: { $0.note.path == item.path }) {
                     if state.notes[i].etag == etag { continue }
-                    if state.notes[i].dirty && state.notes[i].note.text == text {
+                    // An unversioned local creation is not the same file merely
+                    // because a concurrent remote creation has identical bytes.
+                    if state.notes[i].dirty && state.notes[i].etag != nil && state.notes[i].note.text == text {
                         state.notes[i].etag = etag; state.notes[i].dirty = false
+                        state.notes[i].pendingCaptureTitle = nil
                         try persist(state); continue
                     }
                     if state.notes[i].dirty {
                         let conflictPath = uniquePath(state.notes[i].note.path, state: state, remote: listing)
                         state.notes[i].note.path = conflictPath
                         state.notes[i].etag = nil
+                        state.notes[i].pendingCaptureTitle = nil
                         state.notes[i].revision = UUID()
                         state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text), etag: etag, dirty: false))
                     } else {
                         state.notes[i].note.text = text; state.notes[i].etag = etag; state.notes[i].revision = UUID()
+                        state.notes[i].pendingCaptureTitle = nil
                     }
                 } else { state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text), etag: etag, dirty: false)) }
                 try persist(state)
@@ -264,7 +336,8 @@ actor VaultStore {
             }
             try persist(current)
         }
-        for record in try load().notes where record.dirty {
+        try prepareCaptureNames(remotePaths: Array(listing.keys), excluding: excludingCaptureIDs)
+        for record in try load().notes where record.dirty && record.pendingCaptureTitle != true {
             try await client.makeParents(record.note.path)
             var before = try load()
             guard before.notes.contains(where: { $0.note.id == record.note.id && $0.revision == record.revision && $0.dirty }) else { continue }
@@ -324,6 +397,7 @@ actor VaultStore {
             if let i = state.notes.firstIndex(where: { $0.note.path == record.note.path }) {
                 if state.notes[i].note.id == record.note.id {
                     state.notes[i].etag = etag
+                    state.notes[i].pendingCaptureTitle = nil
                     if state.notes[i].revision == record.revision { state.notes[i].dirty = false }
                 }
             } else {
