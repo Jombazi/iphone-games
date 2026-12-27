@@ -125,14 +125,21 @@ struct PinTests {
         precondition(FileManager.default.fileExists(atPath: PinImage.url(name)!.path)); print("fresh file kept")
         PinImage.prune(keeping: [], now: Date().addingTimeInterval(3600))
         precondition(!FileManager.default.fileExists(atPath: PinImage.url(name)!.path)); print("old file pruned")
-        #if os(iOS)
-        let tick = PinTick(id: UUID(), noteID: UUID().uuidString, line: 0, text: "Milk", done: true)
-        precondition(PinJournal.applying(tick, to: "heading\n  * [ ] Milk\n- [ ] Eggs") == "heading\n  * [x] Milk\n- [ ] Eggs")
-        precondition(PinJournal.applying(tick, to: "- [x] Milk") == "- [x] Milk")
-        precondition(PinJournal.applying(tick, to: "- [ ] Milk\n- [ ] Milk") == nil)
-        precondition(PinJournal.applying(tick, to: "- [ ] Bread") == nil)
-        print("journal tick identity and idempotence ok")
-        #endif
+        // A tick on the card reaches the right line of the note.
+        func tick(_ line: Int, _ text: String, _ done: Bool) -> PinTick { PinTick(id: UUID(), noteID: "n", line: line, text: text, done: done) }
+        precondition(Pin.apply(tick(1, "Milk", true), to: "heading\n  * [ ] Milk\n- [ ] Eggs") == "heading\n  * [x] Milk\n- [ ] Eggs")
+        precondition(Pin.apply(tick(0, "Milk", true), to: "- [x] Milk") == "- [x] Milk"); print("tick kept, repeat safe")
+        precondition(Pin.apply(tick(1, "Milk", true), to: "- [ ] Milk\n- [ ] Milk\n- [ ] Tea") == "- [ ] Milk\n- [x] Milk\n- [ ] Tea"); print("same words twice ok")
+        precondition(Pin.apply(tick(1, "Milk", true), to: "\n\n- [ ] Milk\n- [ ] Milk") == "\n\n- [ ] Milk\n- [x] Milk"); print("blank lines on top ok")
+        precondition(Pin.apply(tick(0, "Milk", false), to: "New first line\n- [X] Milk ") == "New first line\n- [ ] Milk "); print("moved line ok")
+        precondition(Pin.apply(tick(0, "Milk", true), to: "- [ ] Bread") == nil); print("removed item ignored")
+        let longItem = "- [ ] " + String(repeating: "word ", count: 400)
+        let cut = Pin.lines(Pin.clean(longItem))[0]
+        guard case let .item(shown, _) = cut.line else { preconditionFailure() }
+        precondition(Pin.apply(tick(0, shown, true), to: longItem)?.hasPrefix("- [x] word") == true); print("cut-off item ok")
+        // The card shows no Markdown, so its words are compared with the note's words.
+        precondition(Pin.apply(tick(1, "Milk", true), to: "Hallway\n- [ ] **Milk**", words: { $0.replacingOccurrences(of: "*", with: "") }) == "Hallway\n- [x] **Milk**")
+        print("formatted item ok")
         print("ALL PASSED")
     }
 }

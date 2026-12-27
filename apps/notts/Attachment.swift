@@ -6,6 +6,7 @@ import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 import QuickLook
+import ImageIO
 
 struct NottsAttachment {
     let name: String
@@ -83,6 +84,27 @@ enum NottsAttachmentImport {
     static func cameraPhoto(_ image: UIImage) throws -> NottsAttachment {
         guard let data = image.jpegData(compressionQuality: 0.95) else { throw NottsAttachmentError.invalidImage }
         return NottsAttachment(name: "photo-\(UUID().uuidString).jpg", data: data, isImage: true)
+    }
+}
+
+enum NottsPicture {
+    /// A whole camera photo takes about 50 MB in memory; the editor needs no more than the screen shows.
+    static func load(_ data: Data) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { thumbnail(data, pixels: 1400).map { UIImage(cgImage: $0) } }.value
+    }
+    private static func thumbnail(_ data: Data, pixels: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: pixels]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+    /// A smaller JPEG of a photo with a side over `pixels`. Nil keeps the original, and so does anything that isn't a photo.
+    static func resized(_ item: NottsAttachment, to pixels: Int?) -> NottsAttachment {
+        guard let pixels, item.isImage, let source = CGImageSourceCreateWithData(item.data as CFData, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, let height = info[kCGImagePropertyPixelHeight] as? Int, max(width, height) > pixels,
+              let small = thumbnail(item.data, pixels: pixels), let data = UIImage(cgImage: small).jpegData(compressionQuality: 0.85) else { return item }
+        return NottsAttachment(name: (item.name as NSString).deletingPathExtension + ".jpg", data: data, isImage: true)
     }
 }
 

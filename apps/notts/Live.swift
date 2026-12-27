@@ -6,65 +6,117 @@ import UIKit
 import ImageIO
 import UniformTypeIdentifiers
 
+/// The pins are whatever is on the Lock Screen, so swiping a card away there unpins the note here.
 @MainActor final class LiveBridge: ObservableObject {
+    static let shared = LiveBridge()
     @Published private(set) var pins: [Pinned] = []
     @Published private(set) var activeIDs: Set<String> = []
     @Published var error: String?
     private var reconciling = false
+    private var watches: [String: Task<Void, Never>] = [:]
+    private var ended: Set<String> = []   // cards this app took down; the system may still list them for a moment
 
     init() { reload() }
 
+    private static func noteID(_ activity: Activity<PinAttributes>) -> String { activity.attributes.noteID ?? activity.id }
+
     func reload() {
-        do { pins = try PinJournal.locked { try PinLibrary.load(from: PinStore.url).notes } }
-        catch { self.error = error.localizedDescription }
-        activeIDs = Set(Activity<PinAttributes>.activities.filter { $0.activityState == .active }.map { $0.attributes.noteID ?? $0.id })
+        let running = Activity<PinAttributes>.activities.filter {
+            ($0.activityState == .active || $0.activityState == .stale) && !ended.contains($0.id)
+        }
+        for activity in running where watches[activity.id] == nil {
+            watches[activity.id] = Task { [weak self] in
+                for await state in activity.activityStateUpdates where state != .active && state != .stale { break }
+                self?.watches[activity.id] = nil
+                self?.reload()
+            }
+        }
+        let ids = Set(running.map(Self.noteID))
+        do {
+            pins = try PinJournal.locked {
+                var library = try PinLibrary.load(from: PinStore.url)
+                let saved = library.notes.map(\.id)
+                library.notes.removeAll { !ids.contains($0.id) }
+                for activity in running where !library.notes.contains(where: { $0.id == Self.noteID(activity) }) {
+                    library.notes.append(Pinned(activity))
+                }
+                if library.notes.map(\.id) != saved { try library.save(to: PinStore.url) }
+                return library.notes
+            }
+        } catch { self.error = error.localizedDescription }
+        if activeIDs != ids { activeIDs = ids }
+    }
+
+    /// An empty note is pinned by its name.
+    private static func text(_ note: VaultNote) -> String {
+        let text = Pin.clean(NoteNaming.card(note))
+        return text.isEmpty ? NoteNaming.display(note) : text
     }
 
     func pin(_ note: VaultNote, source: URL? = nil, imageData: Data? = nil) async throws {
-        let old = try PinJournal.locked { try PinLibrary.load(from: PinStore.url).notes.first { $0.id == note.id.uuidString } }
-        let image: String?
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw LiveError.disabled }
+        let id = note.id.uuidString
+        let old = pins.first { $0.id == id }
+        var image = old?.image
         if let imageData {
             guard let saved = PinImage.save(imageData) else { throw LiveError.image }
             image = saved
-        } else { image = old?.image }
-        let saved = Pinned(id: note.id.uuidString, title: "", body: Pin.clean(note.text), image: image, source: source?.absoluteString ?? old?.source)
+        }
+        let pin = Pinned(id: id, title: "", body: Self.text(note), image: image, source: source?.absoluteString ?? old?.source)
+        // Attributes are immutable, so a pinned note gets a new card.
+        await end { $0 == id }
+        let look = Self.look
+        let state = PinContent(body: pin.body, size: look.size, centered: look.centered, theme: look.theme, title: "")
+        let attributes = PinAttributes(title: "", pinnedAt: Date(), source: pin.source, image: pin.image, noteID: id)
+        _ = try Activity<PinAttributes>.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))
         try PinJournal.locked {
             var library = try PinLibrary.load(from: PinStore.url)
-            library.notes.removeAll { $0.id == saved.id }
-            library.notes.insert(saved, at: 0)
+            library.notes.removeAll { $0.id == id }
+            library.notes.insert(pin, at: 0)
             try library.save(to: PinStore.url)
         }
-        // Attributes are immutable; restart when a photo or source changes.
-        for activity in Activity<PinAttributes>.activities where activity.attributes.noteID == saved.id {
+        reload()
+    }
+
+    private static var look: (size: Int, centered: Bool, theme: Int) {
+        let defaults = UserDefaults.standard
+        return (defaults.object(forKey: "cardSize") as? Int ?? CardSize.standard.rawValue, defaults.bool(forKey: "cardCentered"),
+                defaults.object(forKey: "cardTheme") as? Int ?? CardTheme.midnight.rawValue)
+    }
+    /// Gives the cards that are already up the look chosen in Settings.
+    static func restyle() {
+        let look = Self.look
+        Task {
+            for activity in Activity<PinAttributes>.activities {
+                var state = activity.content.state
+                state.size = look.size; state.centered = look.centered; state.theme = look.theme
+                await activity.update(ActivityContent(state: state, staleDate: nil))
+            }
+        }
+    }
+
+    private func end(_ matches: (String) -> Bool) async {
+        for activity in Activity<PinAttributes>.activities where matches(Self.noteID(activity)) {
+            ended.insert(activity.id)
             await activity.end(nil, dismissalPolicy: .immediate)
         }
-        reload()
-        do { try show(saved) } catch { self.error = error.localizedDescription }
     }
 
-    private func show(_ pin: Pinned) throws {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw LiveError.disabled }
-        guard !activeIDs.contains(pin.id) else { return }
-        let defaults = UserDefaults.standard
-        let state = PinContent(body: pin.body, size: defaults.object(forKey: "cardSize") as? Int ?? CardSize.standard.rawValue,
-                               centered: defaults.bool(forKey: "cardCentered"), theme: defaults.object(forKey: "cardTheme") as? Int ?? CardTheme.midnight.rawValue, title: "")
-        _ = try Activity<PinAttributes>.request(attributes: PinAttributes(title: "", pinnedAt: Date(), source: pin.source, image: pin.image, noteID: pin.id), content: ActivityContent(state: state, staleDate: nil))
-        reload()
-    }
-
+    /// Puts the note's current text on its card.
     func refresh(_ note: VaultNote) async {
+        let id = note.id.uuidString, text = Self.text(note)
         do {
-            let text = Pin.clean(note.text)
             let found = try PinJournal.locked { () -> Bool in
                 var library = try PinLibrary.load(from: PinStore.url)
-                guard !(try PinJournal.read()).contains(where: { $0.noteID == note.id.uuidString }) else { return false }
-                guard let index = library.notes.firstIndex(where: { $0.id == note.id.uuidString }) else { return false }
+                guard !(try PinJournal.read()).contains(where: { $0.noteID == id }),
+                      let index = library.notes.firstIndex(where: { $0.id == id }) else { return false }
+                guard library.notes[index].body != text else { return true }
                 library.notes[index].body = text
                 try library.save(to: PinStore.url)
                 return true
             }
             guard found else { return }
-            for activity in Activity<PinAttributes>.activities where activity.attributes.noteID == note.id.uuidString {
+            for activity in Activity<PinAttributes>.activities where Self.noteID(activity) == id && activity.content.state.body != text {
                 var state = activity.content.state
                 state.body = text; state.title = ""
                 await activity.update(ActivityContent(state: state, staleDate: nil))
@@ -73,23 +125,25 @@ import UniformTypeIdentifiers
         } catch { self.error = error.localizedDescription }
     }
 
-    /// Call before syncing or refreshing pins. Failed/ambiguous ticks stay durable.
+    /// Writes boxes ticked on the Lock Screen into their notes. Call before syncing or refreshing pins.
     func reconcile(into store: VaultStore) async throws {
-        guard !reconciling else { throw LiveError.busy }
+        guard !reconciling else { return }
         reconciling = true
         defer { reconciling = false }
         var changed: [UUID: VaultNote] = [:]
         while let tick = try PinJournal.locked({ try PinJournal.read().first }) {
-            guard let id = UUID(uuidString: tick.noteID), var note = try await store.notes().first(where: { $0.id == id }),
-                  let text = PinJournal.applying(tick, to: note.text) else { throw LiveError.conflict }
-            note.text = text
-            try await store.save(note)
+            // A tick for a deleted note or item has nowhere to go; keeping it would block every later one.
+            if let id = UUID(uuidString: tick.noteID), var note = try await store.notes().first(where: { $0.id == id }),
+               let text = Pin.apply(tick, to: note.text, words: NoteNaming.plain) {
+                if text != note.text { try await store.saveEditedText(id: id, text: text) }
+                note.text = text
+                changed[id] = note
+            }
             try PinJournal.locked {
                 var pending = try PinJournal.read()
                 pending.removeAll { $0.id == tick.id }
                 try PinJournal.write(pending)
             }
-            changed[id] = note
         }
         for note in changed.values { await refresh(note) }
     }
@@ -118,7 +172,8 @@ import UniformTypeIdentifiers
                 try await store.saveAttachment(data, at: path)
                 body += (body.isEmpty ? "" : "\n") + "![image](\(path))"
             }
-            let note = VaultNote(id: id, path: "\(id.uuidString).md", text: body)
+            let folder = UserDefaults.standard.string(forKey: "newNoteFolder") ?? ""
+            let note = VaultNote(id: id, path: NoteNaming.join(folder, "\(id.uuidString).md"), text: body, titled: true)
             try await store.saveCapture(note)
             try await pin(note, source: link.back, imageData: data)
             result = id
@@ -131,34 +186,21 @@ import UniformTypeIdentifiers
     }
 
     func remove(where matches: (Pinned) -> Bool) async throws {
-        let removed = try PinJournal.locked { () -> [Pinned] in
-            var library = try PinLibrary.load(from: PinStore.url)
-            let removed = library.notes.filter(matches)
-            let ids = Set(removed.map(\.id))
-            library.notes.removeAll { ids.contains($0.id) }
-            try library.save(to: PinStore.url)
-            return removed
-        }
-        let ids = Set(removed.map(\.id))
-        for activity in Activity<PinAttributes>.activities where ids.contains(activity.attributes.noteID ?? activity.id) {
-            await activity.end(nil, dismissalPolicy: .immediate)
-        }
+        let ids = Set(pins.filter(matches).map(\.id))
+        await end { ids.contains($0) }
         reload()
     }
 
-    func repin(_ pin: Pinned) { do { reload(); try show(pin) } catch { self.error = error.localizedDescription } }
-    func unpin(_ pin: Pinned) { Task { do { try await remove { $0.id == pin.id } } catch { self.error = error.localizedDescription } } }
+    func unpin(_ id: String) { Task { do { try await remove { $0.id == id } } catch { self.error = error.localizedDescription } } }
     func unpinAll() { Task { do { try await remove { _ in true } } catch { self.error = error.localizedDescription } } }
 }
 
 enum LiveError: LocalizedError {
-    case image, disabled, conflict, busy
+    case image, disabled
     var errorDescription: String? {
         switch self {
         case .image: return "Couldn't save the image."
-        case .disabled: return "Live Activities are disabled. The note is saved."
-        case .conflict: return "A checklist item changed or is ambiguous. Its pending tick was kept."
-        case .busy: return "Checklist changes are already being reconciled."
+        case .disabled: return "Live Activities are turned off for Notts in iPhone Settings."
         }
     }
 }
@@ -175,28 +217,25 @@ struct LivePinsScreen: View {
                     VStack(spacing: 10) {
                         PinCard(text: pin.body, size: .small, centered: centered, theme: CardTheme(stored: theme), image: PinImage.load(pin.image))
                             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        HStack(spacing: 10) {
-                            if !bridge.activeIDs.contains(pin.id) { button("Pin", "pin") { bridge.repin(pin) } }
-                            button("Unpin", "pin.slash") { bridge.unpin(pin) }
+                        // The explicit style matters: with the default one, a tap anywhere in the row presses the button.
+                        Button { bridge.unpin(pin.id) } label: {
+                            Label("Unpin", systemImage: "pin.slash").frame(maxWidth: .infinity, minHeight: 30)
                         }
+                        .buttonStyle(.bordered)
                     }
-                    .listRowSeparator(.hidden)
+                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
                 if !bridge.pins.isEmpty {
                     Button("Unpin all", role: .destructive) { bridge.unpinAll() }
-                        .frame(maxWidth: .infinity, minHeight: 44).listRowSeparator(.hidden)
+                        .frame(maxWidth: .infinity, minHeight: 44).listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.plain).themed()
             .navigationTitle("Live pins").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }
         .onAppear { bridge.reload() }
         .alert("Error", isPresented: Binding(get: { bridge.error != nil }, set: { if !$0 { bridge.error = nil } })) { Button("OK") { bridge.error = nil } } message: { Text(bridge.error ?? "") }
-    }
-    /// The explicit style matters: with the default one, a tap anywhere in a list row presses every button in it.
-    private func button(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: icon).frame(maxWidth: .infinity, minHeight: 30) }.buttonStyle(.bordered)
     }
 }
 
@@ -209,7 +248,7 @@ struct LiveCardSettings: View {
     private let amber = Color(red: 1.0, green: 0.624, blue: 0.102)
     private var cardSize: CardSize { CardSize(stored: size) }
     var body: some View {
-        Section("Live card") {
+        Section {
             PinCard(text: "Trip\n- [x] Seat 12A, car 5\n- [ ] Platform 3, departs 18:40",
                     size: cardSize, centered: centered, theme: CardTheme(stored: theme))
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -225,9 +264,9 @@ struct LiveCardSettings: View {
             .pickerStyle(.segmented)
             colours
         }
-        .onChange(of: size) { restyle() }
-        .onChange(of: centered) { restyle() }
-        .onChange(of: theme) { restyle() }
+        .onChange(of: size) { LiveBridge.restyle() }
+        .onChange(of: centered) { LiveBridge.restyle() }
+        .onChange(of: theme) { LiveBridge.restyle() }
     }
     private var sizes: some View {
         HStack(spacing: 12) {
@@ -260,16 +299,6 @@ struct LiveCardSettings: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(option.name)
                 .accessibilityAddTraits(theme == option.rawValue ? .isSelected : [])
-            }
-        }
-    }
-    private func restyle() {
-        let size = size, centered = centered, theme = theme
-        Task {
-            for activity in Activity<PinAttributes>.activities {
-                var state = activity.content.state
-                state.size = size; state.centered = centered; state.theme = theme
-                await activity.update(ActivityContent(state: state, staleDate: nil))
             }
         }
     }

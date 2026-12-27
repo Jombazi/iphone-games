@@ -17,11 +17,14 @@ struct VaultNote: Codable, Identifiable, Equatable {
     var text: String
     /// Only for display. Left out of ==, so a new date alone never counts as an edit to upload.
     var modified: Date?
-    init(id: UUID = UUID(), path: String, text: String, modified: Date? = nil) {
+    /// The first line is the title, whatever the file is called. Set for notes written in Notts; see NoteFrame.
+    var titled: Bool?
+    init(id: UUID = UUID(), path: String, text: String, modified: Date? = nil, titled: Bool? = nil) {
         self.id = id
         self.path = path
         self.text = text
         self.modified = modified
+        self.titled = titled
     }
     static func == (a: Self, b: Self) -> Bool { a.id == b.id && a.path == b.path && a.text == b.text }
 }
@@ -29,6 +32,56 @@ struct VaultNote: Codable, Identifiable, Equatable {
 enum VaultError: Error {
     case invalidPath, duplicatePath, invalidOrigin, invalidResponse, missingETag, conflict, busy, unboundCache, differentVault
     case http(Int)
+}
+
+extension VaultError: LocalizedError {
+    var errorDescription: String? {
+        switch self {
+        case .invalidPath: return "This name can't be used for a note or file."
+        case .duplicatePath: return "Another note or file already has this name."
+        case .invalidOrigin: return "The vault address is not valid."
+        case .invalidResponse, .missingETag: return "The server sent an answer Notts can't read."
+        case .conflict: return "The note also changed on the server."
+        case .busy: return "A sync is already running."
+        case .unboundCache, .differentVault: return "The notes on this iPhone belong to a different vault."
+        case .http(401), .http(403): return "The server refused the username or password."
+        case .http(let status): return "The server answered with error \(status)."
+        }
+    }
+}
+
+/// Which stored file a link in a note means.
+enum AttachmentLookup {
+    static func path(_ reference: String, from notePath: String, in paths: [String]) -> String? {
+        let raw = reference.split(separator: "|", maxSplits: 1).first.map(String.init) ?? reference
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " <>"))
+        let decoded = trimmed.removingPercentEncoding ?? trimmed
+        if let found = match(decoded, from: notePath, in: paths) { return found }
+        guard let hash = decoded.firstIndex(of: "#") else { return nil }
+        return match(String(decoded[..<hash]), from: notePath, in: paths)   // Bill.pdf#page=2
+    }
+
+    private static func match(_ target: String, from notePath: String, in paths: [String]) -> String? {
+        guard !target.isEmpty, !target.contains(":") else { return nil }
+        let keys = paths.map(NoteNaming.pathKey)
+        // Next to the note first.
+        var folder: [String]? = notePath.split(separator: "/").dropLast().map(String.init)
+        for part in target.split(separator: "/") where part != "." {
+            if part != ".." { folder?.append(String(part)) }
+            else if folder?.isEmpty == false { folder?.removeLast() }
+            else { folder = nil }
+        }
+        if let folder, let index = keys.firstIndex(of: NoteNaming.pathKey(folder.joined(separator: "/"))) { return paths[index] }
+        // Then as Obsidian does it: the file of that name anywhere in the vault.
+        let parts = target.split(separator: "/").filter { $0 != "." && $0 != ".." }
+        guard let name = parts.last else { return nil }
+        for tail in [parts.joined(separator: "/"), String(name)] {
+            let key = NoteNaming.pathKey(tail)
+            let found = paths.indices.filter { keys[$0] == key || keys[$0].hasSuffix("/" + key) }
+            if let best = found.min(by: { paths[$0].count < paths[$1].count }) { return paths[best] }
+        }
+        return nil
+    }
 }
 
 private struct NoteRecord: Codable {
@@ -58,6 +111,7 @@ private struct Journal: Codable {
     var journalVersion: Int? = 1
     var inFlightNote: NoteRecord?
     var removedRemoteNotes: [VaultNote]?
+    var folders: [String]?   // on the server at the last sync, so empty ones can be chosen too
 }
 
 private func validPath(_ path: String, markdown: Bool = false) -> Bool {
@@ -73,6 +127,8 @@ actor VaultStore {
     private var journal: Journal?
     private var syncing = false
     private var activeCapture: UUID?
+    private var staged = 0   // downloads in memory that are not in the journal file yet
+    private(set) var journalWrites = 0
 
     init(directory: URL) { self.directory = directory }
 
@@ -94,6 +150,18 @@ actor VaultStore {
         let data = try JSONEncoder().encode(value)
         try data.write(to: directory.appendingPathComponent("journal.json"), options: .atomic)
         journal = value
+        staged = 0
+        journalWrites += 1
+    }
+    /// The journal holds every note, so writing it after each downloaded file made the first sync very slow.
+    /// A download that is lost with the app is simply made again.
+    private func stage(_ value: Journal) throws {
+        journal = value
+        staged += 1
+        if staged >= 100 { try persist(value) }
+    }
+    private func persistStaged() throws {
+        if staged > 0, let journal { try persist(journal) }
     }
 
     private func blobURL(_ id: UUID) -> URL {
@@ -142,9 +210,14 @@ actor VaultStore {
         try persist(state)
     }
 
+    /// Still called by its ID, in whichever folder it was started.
+    private static func hasCaptureName(_ note: VaultNote) -> Bool {
+        (note.path as NSString).lastPathComponent.lowercased() == (note.id.uuidString + ".md").lowercased()
+    }
+
     // Call exactly once for a genuinely new UUID capture, never for imports.
     func saveCapture(_ note: VaultNote) throws {
-        guard note.path.lowercased() == (note.id.uuidString + ".md").lowercased() else { throw VaultError.invalidPath }
+        guard validPath(note.path, markdown: true), Self.hasCaptureName(note) else { throw VaultError.invalidPath }
         var state = try load()
         let key = NoteNaming.pathKey(note.path)
         guard !state.notes.contains(where: { $0.note.id == note.id || NoteNaming.pathKey($0.note.path) == key }),
@@ -157,10 +230,11 @@ actor VaultStore {
     }
 
     // The editor may have queued an old path before sync or manual rename.
-    func saveEditedText(id: UUID, text: String) throws {
+    func saveEditedText(id: UUID, text: String, titled: Bool? = nil) throws {
         let state = try load()
         guard var note = state.notes.first(where: { $0.note.id == id })?.note else { throw VaultError.invalidPath }
         note.text = text
+        note.titled = titled ?? note.titled
         try save(note)
     }
 
@@ -181,6 +255,48 @@ actor VaultStore {
         }
     }
 
+    /// Puts the note in another folder under the same name, or "Name (2)" when that is taken.
+    func move(id: UUID, to folder: String) throws {
+        var state = try load()
+        guard let i = state.notes.firstIndex(where: { $0.note.id == id }) else { throw VaultError.invalidPath }
+        let old = state.notes[i]
+        guard NoteNaming.folder(old.note.path) != folder else { return }
+        let name = ((old.note.path as NSString).lastPathComponent as NSString).deletingPathExtension
+        let occupied = state.notes.map { $0.note.path } + state.attachments.map { $0.path }
+        var note = old.note
+        note.path = NoteNaming.availablePath(stem: NoteNaming.join(folder, name), occupied: occupied)
+        guard validPath(note.path, markdown: true) else { throw VaultError.invalidPath }
+        // Moving back before a sync: the server still has the file, so continue from that version instead of making a copy.
+        let waiting = state.deletions.first { $0.path == note.path }
+        state.deletions.removeAll { $0.path == note.path }
+        if let etag = old.etag { state.deletions.append(Deletion(path: old.note.path, etag: etag)) }
+        // A new note that is still unnamed gets its name in the new folder.
+        state.notes[i] = NoteRecord(note: note, etag: waiting?.etag, dirty: true, pendingCaptureTitle: old.pendingCaptureTitle)
+        try persist(state)
+    }
+
+    /// Every folder a note can go in, without the top of the vault.
+    func folders() throws -> [String] {
+        let state = try load()
+        var found = Set(state.folders ?? [])
+        for record in state.notes {
+            var folder = NoteNaming.folder(record.note.path)
+            while !folder.isEmpty {
+                found.insert(folder)
+                folder = NoteNaming.folder(folder)
+            }
+        }
+        return found.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func updateFolders(_ paths: [String]) throws {
+        let found = paths.filter { !$0.split(separator: "/").contains("_attachments") }.sorted()
+        var state = try load()
+        guard state.folders != found else { return }
+        state.folders = found
+        try persist(state)
+    }
+
     // sync invokes this only after the remote listing has been verified.
     func prepareCaptureNames(remotePaths: [String], excluding: Set<UUID>) throws {
         var state = try load()
@@ -190,9 +306,9 @@ actor VaultStore {
             let record = state.notes[i]
             guard record.pendingCaptureTitle == true, record.etag == nil, record.dirty,
                   !excluding.contains(record.note.id), record.note.id != activeCapture,
-                  record.note.path.lowercased() == (record.note.id.uuidString + ".md").lowercased(),
+                  Self.hasCaptureName(record.note),
                   let stem = NoteNaming.fileStem(record.note.text) else { continue }
-            let path = NoteNaming.availablePath(stem: stem, occupied: occupied)
+            let path = NoteNaming.availablePath(stem: NoteNaming.join(NoteNaming.folder(record.note.path), stem), occupied: occupied)
             state.notes[i].note.path = path
             state.notes[i].pendingCaptureTitle = nil
             state.notes[i].revision = UUID()
@@ -216,6 +332,12 @@ actor VaultStore {
         return try Data(contentsOf: blobURL(item.blob), options: .mappedIfSafe)
     }
 
+    func attachment(for reference: String, from notePath: String) throws -> (path: String, data: Data)? {
+        let paths = try load().attachments.map(\.path)
+        guard let path = AttachmentLookup.path(reference, from: notePath, in: paths), let data = try attachment(path) else { return nil }
+        return (path, data)
+    }
+
     func saveAttachment(_ data: Data, at path: String) throws {
         guard validPath(path), !path.lowercased().hasSuffix(".md") else { throw VaultError.invalidPath }
         var state = try load()
@@ -232,11 +354,12 @@ actor VaultStore {
         }
     }
 
-    func sync(config: VaultConfig, password: String, excludingCaptureIDs: Set<UUID> = []) async throws {
+    func sync(config: VaultConfig, password: String, excludingCaptureIDs: Set<UUID> = [], cellular: Bool = true) async throws {
         guard !syncing else { throw VaultError.busy }
         syncing = true
         defer { syncing = false }
-        let client = try DAVClient(config: config, password: password)
+        let client = try DAVClient(config: config, password: password, cellular: cellular)
+        defer { try? persistStaged() }
         let binding = try load()
         if let previous = binding.vault {
             guard previous == config else { throw VaultError.differentVault }
@@ -269,6 +392,7 @@ actor VaultStore {
             try finishWrite(pending, etag: matched)
         }
         try updateDates(listing.compactMapValues(\.modified))
+        try updateFolders(listing.values.filter { $0.collection }.map { $0.path })
         for item in listing.values where !item.collection {
             guard let etag = item.etag else { throw VaultError.missingETag }
             var state = try load()
@@ -282,12 +406,14 @@ actor VaultStore {
                 if state.deletions.contains(where: { $0.path == item.path }) { continue }
                 if let i = state.notes.firstIndex(where: { $0.note.path == item.path }) {
                     if state.notes[i].etag == etag { continue }
+                    // Being typed in right now: its save comes with the old version, so the next sync keeps both texts.
+                    if state.notes[i].note.id == activeCapture, !state.notes[i].dirty { continue }
                     // An unversioned local creation is not the same file merely
                     // because a concurrent remote creation has identical bytes.
                     if state.notes[i].dirty && state.notes[i].etag != nil && state.notes[i].note.text == text {
                         state.notes[i].etag = etag; state.notes[i].dirty = false
                         state.notes[i].pendingCaptureTitle = nil
-                        try persist(state); continue
+                        try stage(state); continue
                     }
                     if state.notes[i].dirty {
                         let conflictPath = uniquePath(state.notes[i].note.path, state: state, remote: listing)
@@ -301,7 +427,7 @@ actor VaultStore {
                         state.notes[i].pendingCaptureTitle = nil
                     }
                 } else { state.notes.append(NoteRecord(note: VaultNote(path: item.path, text: text, modified: item.modified), etag: etag, dirty: false)) }
-                try persist(state)
+                try stage(state)
             } else {
                 let existing = state.attachments.first(where: { $0.path == item.path })
                 if let existing = existing, existing.etag == etag { continue }
@@ -327,9 +453,10 @@ actor VaultStore {
                         continue
                     }
                 } else { state.attachments.append(AttachmentRecord(path: item.path, blob: try writeBlob(data), etag: etag, dirty: false)) }
-                try persist(state)
+                try stage(state)
             }
         }
+        try persistStaged()
         // Confirm disappearance independently; a partial listing must never
         // discard bytes. Keep the original in local recovery storage.
         for record in try load().notes where record.etag != nil && listing[record.note.path] == nil {
@@ -471,11 +598,13 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 
-private final class DAVClient {
+final class DAVClient {
     private let root: URL
     private let authorization: String
     private let session: URLSession
-    init(config: VaultConfig, password: String) throws {
+    /// Lets the tests stand in for the server.
+    static var protocols: [AnyClass] = []
+    init(config: VaultConfig, password: String, cellular: Bool = true) throws {
         guard var components = URLComponents(url: config.baseURL, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https", components.host != nil,
               components.user == nil, components.password == nil, components.query == nil, components.fragment == nil else { throw VaultError.invalidOrigin }
@@ -487,6 +616,8 @@ private final class DAVClient {
         configuration.urlCredentialStorage = nil
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
+        configuration.allowsCellularAccess = cellular
+        configuration.protocolClasses = Self.protocols + (configuration.protocolClasses ?? [])
         session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
     }
     private func url(_ path: String) throws -> URL {
@@ -550,7 +681,7 @@ private final class DAVClient {
         while let directory = directories.popLast() {
             guard visited.insert(directory).inserted else { throw VaultError.invalidResponse }
             let target = directory.isEmpty ? root : try url(directory).appendingPathComponent("")
-            let body = Data("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>".utf8)
+            let body = Data("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/><d:getetag/><d:getlastmodified/></d:prop></d:propfind>".utf8)
             let (data, response) = try await request(target, method: "PROPFIND", headers: ["Depth": "1", "Content-Type": "application/xml"], body: body)
             guard response.statusCode == 207 else { throw VaultError.http(response.statusCode) }
             let parser = DAVParser(root: root, directory: directory)

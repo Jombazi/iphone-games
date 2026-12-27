@@ -1,44 +1,53 @@
 import Foundation
 
 enum NoteNaming {
-    private static func firstLine(_ text: String) -> String? {
-        guard let line = text.components(separatedBy: .newlines).first(where: {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }) else { return nil }
-        let value = clean(line)
-        return value.isEmpty ? nil : value
+    /// A line's words, without anything Markdown.
+    private static func words(_ line: String) -> String {
+        RichText.words(RichText.line(Array(line.utf16.prefix(400))))
     }
 
-    private static func clean(_ line: String) -> String {
-        var value = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Remove structural Markdown prefixes, not the user's stored text.
-        let pattern = #"^(?:(?:#{1,6}|>|[-+*]|[0-9]+[.)])(?:\s+|$)|\[[ xX]\]\s*)+"#
-        if let range = value.range(of: pattern, options: .regularExpression) {
-            value.removeSubrange(range)
+    /// The first lines that have words in them.
+    private static func lines(_ text: String, limit: Int) -> [String] {
+        var found: [String] = [], length = 0
+        text.enumerateLines { line, stop in
+            guard !line.hasPrefix("```"), !line.hasPrefix("~~~") else { return }
+            let value = words(line)
+            guard !value.isEmpty else { return }
+            found.append(value)
+            length += value.count
+            stop = found.count == limit || length > 400
         }
-        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return found
     }
 
-    static func display(_ note: VaultNote) -> String {
-        let filename = (note.path as NSString).lastPathComponent
-        let stem = (filename as NSString).deletingPathExtension
-        guard UUID(uuidString: stem) != nil else { return stem }
-        return firstLine(note.text) ?? stem
-    }
+    static func firstLine(_ text: String) -> String? { lines(text, limit: 1).first }
 
-    /// The text after the title, joined for the one-line preview in the list.
-    static func preview(_ note: VaultNote) -> String {
-        var lines: [String] = []
-        note.text.enumerateLines { line, stop in
-            let value = clean(line)
-            if !value.isEmpty { lines.append(value) }
-            stop = lines.count == 6
+    /// What the list shows for a note.
+    struct Summary: Equatable { let title: String, preview: String }
+    static func summary(_ note: VaultNote) -> Summary {
+        let frame = NoteFrame(note)
+        var found = lines(frame.body(note.text), limit: 12)
+        let title = frame.name ?? (found.isEmpty ? NoteFrame.fileName(note) ?? "New note" : found.removeFirst())
+        return Summary(title: title, preview: found.joined(separator: " "))
+    }
+    static func display(_ note: VaultNote) -> String { summary(note).title }
+
+    /// Text without Markdown for a Lock Screen card, which draws only checkboxes itself. Pictures are shown apart.
+    static func plain(_ line: String) -> String { RichText.plain(RichText.line(Array(line.utf16))) }
+    static func card(_ note: VaultNote) -> String {
+        let frame = NoteFrame(note)
+        var out: [String] = []
+        for line in frame.shown(note.text).components(separatedBy: "\n") {
+            if let box = line.range(of: "^[ \\t]*(?:[-*+] +)?\\[[ xX]\\] ?", options: .regularExpression) {
+                let done = line[box].contains { $0 == "x" || $0 == "X" }
+                out.append((done ? "- [x] " : "- [ ] ") + plain(String(line[box.upperBound...])))
+                continue
+            }
+            let cells = RichText.line(Array(line.utf16)), solid = cells.filter { $0.unit != 32 && $0.unit != 13 }
+            if !solid.isEmpty, solid.allSatisfy({ RichText.kind($0) == .embed }) { continue }
+            out.append(RichText.plain(cells))
         }
-        let title = display(note)
-        if let first = lines.first, first == title || fileStem(first) == title { lines.removeFirst() }
-        return lines.joined(separator: " ")
-            .replacingOccurrences(of: #"!?\[\[(?:[^\]|]*\|)?([^\]]*)\]\]"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: "**", with: "")
+        return out.joined(separator: "\n")
     }
 
     /// Time today, weekday this week, then the date.
@@ -66,6 +75,21 @@ enum NoteNaming {
         return result.isEmpty ? nil : result
     }
 
+    /// "" is the top of the vault.
+    static func folder(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
+    static func folderName(_ folder: String) -> String { folder.isEmpty ? "Notes" : folder }
+    static func join(_ folder: String, _ name: String) -> String { folder.isEmpty ? name : folder + "/" + name }
+
+    /// The note a link like [[Folder/Name#Part|text]] leads to.
+    static func linked(_ reference: String, in notes: [VaultNote]) -> VaultNote? {
+        var target = reference.components(separatedBy: "|")[0].components(separatedBy: "#")[0]
+        target = (target.removingPercentEncoding ?? target).trimmingCharacters(in: .whitespaces)
+        if target.lowercased().hasSuffix(".md") { target.removeLast(3) }
+        guard !target.isEmpty else { return nil }
+        let key = pathKey(target + ".md")
+        return notes.first { pathKey($0.path) == key } ?? notes.first { pathKey($0.path).hasSuffix("/" + key) }
+    }
+
     static func pathKey(_ path: String) -> String {
         path.precomposedStringWithCanonicalMapping.lowercased()
     }
@@ -79,5 +103,83 @@ enum NoteNaming {
             if !keys.contains(pathKey(candidate)) { return candidate }
             number += 1
         }
+    }
+}
+
+/// The difference between a note's file and what the editor shows. The first line on screen is always the title.
+/// Notes made elsewhere often have their title only as the file name. It then stands in as the first line,
+/// and stays out of the file for as long as it is the same as the file name.
+struct NoteFrame: Equatable {
+    /// The properties block at the top of the file. Kept, never shown.
+    private(set) var hidden = ""
+    var name: String?
+
+    init() { }
+    init(_ note: VaultNote) {
+        hidden = Self.properties(note.text)
+        guard note.titled != true, let name = Self.fileName(note) else { return }
+        if let stem = NoteNaming.fileStem(body(note.text)) {
+            let title = NoteNaming.pathKey(stem), file = NoteNaming.pathKey(name)
+            // "Name (2)" is what a second note called "Name" is saved as.
+            let copy = file.hasPrefix(title + " (") && file.hasSuffix(")") && file.dropFirst(title.count + 2).dropLast().allSatisfy(\.isNumber)
+            // Long first lines are cut off in the file name; otherwise "Car" is not the title "Carpet".
+            let next = title.dropFirst(file.count).first, whole = next.map { !$0.isLetter && !$0.isNumber } ?? true
+            if copy || (title.hasPrefix(file) && (whole || file.utf8.count > 180)) { return }
+        }
+        self.name = name
+    }
+
+    /// Nil for names that are only an ID.
+    static func fileName(_ note: VaultNote) -> String? {
+        let stem = ((note.path as NSString).lastPathComponent as NSString).deletingPathExtension
+        let isID = UUID(uuidString: stem) != nil || (stem.utf8.count == 32 && stem.allSatisfy(\.isHexDigit))
+        return isID ? nil : stem
+    }
+
+    func body(_ text: String) -> String {
+        let hidden = isClosed && text.hasPrefix(self.hidden) ? self.hidden : Self.properties(text)
+        return String(text.dropFirst(hidden.count))
+    }
+    /// False when the file ends right after its properties, without a line break.
+    private var isClosed: Bool { hidden.last.map(Self.isBreak) ?? true }
+    private func joined(_ rest: String) -> String { hidden + (isClosed || rest.isEmpty ? "" : "\n") + rest }
+    func shown(_ text: String) -> String {
+        let body = body(text)
+        guard let name else { return body }
+        return body.isEmpty ? name : name + "\n" + body
+    }
+    /// The file's text for what is on screen. `named` is false once the first line is no longer the file name.
+    func file(_ shown: String) -> (text: String, named: Bool) {
+        guard let name else { return (joined(shown), false) }
+        let end = shown.firstIndex(where: Self.isBreak) ?? shown.endIndex
+        guard shown[..<end] == name else { return (joined(shown), false) }
+        return (joined(end == shown.endIndex ? "" : String(shown[shown.index(after: end)...])), true)
+    }
+
+    private static func isBreak(_ character: Character) -> Bool { character == "\n" || character == "\r\n" }
+    /// A block like Obsidian's: "---", lines of "key: value", "---", and one empty line below it.
+    private static func properties(_ text: String) -> String {
+        guard text.hasPrefix("---") else { return "" }
+        var at = text.startIndex, number = 0
+        func next() -> String {
+            let end = text[at...].firstIndex(where: isBreak) ?? text.endIndex
+            defer { at = end == text.endIndex ? end : text.index(after: end) }
+            return String(text[at..<end])
+        }
+        while at < text.endIndex {
+            let line = next(), solid = line.trimmingCharacters(in: .whitespaces)
+            number += 1
+            if number == 1 { if solid != "---" { return "" }; continue }
+            if solid == "---" || solid == "..." {
+                guard number > 2 else { return "" }
+                let end = at
+                if at < text.endIndex, !next().trimmingCharacters(in: .whitespaces).isEmpty { at = end }
+                return String(text[..<at])
+            }
+            let inside = solid.isEmpty || line.hasPrefix(" ") || line.hasPrefix("\t") || line.hasPrefix("- ") || line.hasPrefix("#")
+            let key = line.range(of: "^[^\\s:][^:]{0,60}:(\\s|$)", options: .regularExpression) != nil
+            guard key || (inside && number > 2) else { return "" }
+        }
+        return ""
     }
 }

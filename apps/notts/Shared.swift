@@ -134,6 +134,25 @@ enum Pin {
         return lines.joined(separator: "\n")
     }
 
+    /// Puts a box ticked on the Lock Screen into the note itself; nil if the item is no longer there.
+    /// The card leaves out blank lines at the top, and the same words can be on several lines,
+    /// so the tick goes to the matching line nearest to where it was on the card.
+    static func apply(_ tick: PinTick, to text: String, words: (String) -> String = { $0 }) -> String? {
+        var lines = text.components(separatedBy: "\n")
+        let wanted = tick.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expected = tick.line + lines.prefix { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        let matches = lines.indices.filter { index in
+            guard let raw = item(lines[index])?.text else { return false }
+            let value = words(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return value == wanted || (wanted.hasSuffix("…") && value.hasPrefix(wanted.dropLast()))
+        }
+        guard let index = matches.min(by: { abs($0 - expected) < abs($1 - expected) }),
+              let bracket = lines[index].firstIndex(of: "[") else { return nil }
+        let mark = lines[index].index(after: bracket)
+        if item(lines[index])?.done != tick.done { lines[index].replaceSubrange(mark...mark, with: tick.done ? "x" : " ") }
+        return lines.joined(separator: "\n")
+    }
+
     enum Line: Equatable { case text(String), item(String, done: Bool), gap }
 
     /// A display line and its index in the note text.
@@ -158,6 +177,15 @@ enum Pin {
         }
         return "Photo"
     }
+}
+
+/// A box ticked on the Lock Screen, kept until it is in the note.
+struct PinTick: Codable, Identifiable {
+    let id: UUID
+    let noteID: String
+    let line: Int
+    let text: String
+    let done: Bool
 }
 
 struct PinContent: Codable, Hashable {
@@ -377,14 +405,6 @@ struct PinAttributes: ActivityAttributes {
     var noteID: String?
 }
 
-struct PinTick: Codable, Identifiable {
-    let id: UUID
-    let noteID: String
-    let line: Int
-    let text: String
-    let done: Bool
-}
-
 /// A process-shared lock protects the durable journal and pin library.
 enum PinJournal {
     static let folder = (SharedGroup.container ?? URL.applicationSupportDirectory).appendingPathComponent("NottsPins", isDirectory: true)
@@ -407,36 +427,29 @@ enum PinJournal {
     static func write(_ ticks: [PinTick]) throws {
         try JSONEncoder().encode(ticks).write(to: file, options: .atomic)
     }
-
-    /// Refuse ambiguous or changed lines, rather than ticking an unrelated task.
-    static func applying(_ tick: PinTick, to text: String) -> String? {
-        var lines = text.components(separatedBy: "\n")
-        let matches = lines.indices.filter { Pin.item(lines[$0])?.text == tick.text }
-        guard matches.count == 1, let index = matches.first, let item = Pin.item(lines[index]) else { return nil }
-        if item.done == tick.done { return text }
-        guard let bracket = lines[index].range(of: "["), lines[index][bracket.upperBound...].first != nil else { return nil }
-        let mark = bracket.upperBound
-        lines[index].replaceSubrange(mark...mark, with: tick.done ? "x" : " ")
-        return lines.joined(separator: "\n")
-    }
 }
 
 /// Saved pins and checklist journal; the vault remains the source of truth.
 enum PinStore {
     static let url = PinJournal.library
     static let changed = Notification.Name("LivePinNotesChanged")
+    /// Set by the app: carries waiting ticks into the notes. The intent runs in the app, so this happens while the phone is locked.
+    @MainActor static var carry: (() async -> Void)?
 
     /// Ticks a checklist item in the saved note and on its Live Activities.
     @MainActor
     static func toggle(id: String, line: Int, to state: Bool? = nil, expected: String? = nil) async throws {
+        let cards = Activity<PinAttributes>.activities.filter { ($0.attributes.noteID ?? $0.id) == id }
         let text: String? = try PinJournal.locked {
             var library = try PinLibrary.load(from: url)
+            if !library.notes.contains(where: { $0.id == id }), let card = cards.first { library.notes.append(Pinned(card)) }
             guard let index = library.notes.firstIndex(where: { $0.id == id }) else { return nil }
+            var shown: (text: String, done: Bool)?
             let rows = Pin.lines(library.notes[index].body)
-            guard rows.indices.contains(line), case let .item(value, done) = rows[line].line,
-                  expected == nil || expected == value else { return nil }
-            let tick = PinTick(id: UUID(), noteID: id, line: line, text: value, done: state ?? !done)
-            guard let updated = PinJournal.applying(tick, to: library.notes[index].body) else { return nil }
+            if rows.indices.contains(line), case let .item(value, done) = rows[line].line { shown = (value, done) }
+            guard let value = expected.flatMap({ $0.isEmpty ? nil : $0 }) ?? shown?.text else { return nil }
+            let tick = PinTick(id: UUID(), noteID: id, line: line, text: value, done: state ?? !(shown?.done ?? false))
+            guard let updated = Pin.apply(tick, to: library.notes[index].body) else { return nil }
             var pending = try PinJournal.read()
             pending.append(tick)
             try PinJournal.write(pending)
@@ -445,13 +458,24 @@ enum PinStore {
             return updated
         }
         guard let text else { return }
-        for activity in Activity<PinAttributes>.activities where (activity.attributes.noteID ?? activity.id) == id {
+        for activity in cards {
             var state = activity.content.state
             state.title = ""
             state.body = text
             await activity.update(ActivityContent(state: state, staleDate: nil))
         }
+        await carry?()
         NotificationCenter.default.post(name: changed, object: nil)
+    }
+}
+
+extension Pinned {
+    /// The pin as the Lock Screen shows it.
+    init(_ activity: Activity<PinAttributes>) {
+        let state = activity.content.state
+        self.init(id: activity.attributes.noteID ?? activity.id, title: "",
+                  body: Pin.join(state.title ?? activity.attributes.title, state.body),
+                  image: activity.attributes.image, source: activity.attributes.source)
     }
 }
 

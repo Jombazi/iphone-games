@@ -64,6 +64,21 @@ final class AttachmentTests: XCTestCase {
         XCTAssertTrue(attachment.isImage)
     }
 
+    func testSmallerPhotosKeepTheirShapeAndOtherFilesStayAsTheyAre() throws {
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 1500), format: format).image { context in
+            UIColor.red.setFill(); context.fill(CGRect(x: 0, y: 0, width: 3000, height: 1500))
+        }
+        let original = NottsAttachment(name: "holiday.png", data: try XCTUnwrap(image.pngData()), isImage: true)
+        let small = NottsPicture.resized(original, to: 1000), result = try XCTUnwrap(UIImage(data: small.data))
+        XCTAssertEqual(small.name, "holiday.jpg")
+        XCTAssertEqual(result.size, CGSize(width: 1000, height: 500))
+        XCTAssertEqual(NottsPicture.resized(original, to: nil).data, original.data)
+        XCTAssertEqual(NottsPicture.resized(original, to: 4000).data, original.data)
+        let file = NottsAttachment(name: "a.pdf", data: Data([1, 2]), isImage: false)
+        XCTAssertEqual(NottsPicture.resized(file, to: 1000).data, file.data)
+    }
+
     func testScanPDFHasEveryPageAndStableOrientedPageSizes() throws {
         func image(_ size: CGSize, _ color: UIColor) -> UIImage {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1

@@ -32,6 +32,7 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
     var onSettle: (Bool) -> Void = { _ in }
     private let strip = UIView()    // catches taps on the editor beside the open library
     private let corner = UIView()   // hides the editor's last top-bar button, which the open library would cut in half
+    private let edge = UIView()     // the line between the open library and the editor
     private var open = false        // where the library rests, or is heading
     private var requested = false   // where it must end up
     private var lastBinding = false // last value SwiftUI asked for
@@ -56,16 +57,16 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = Theme.textBackground
         view.clipsToBounds = true
-        // The raised dark grey keeps the library's edge visible against the black editor.
-        library.traitOverrides.userInterfaceLevel = .elevated
         for child in [editor, library] {
             addChild(child); view.addSubview(child.view); child.didMove(toParent: self)
         }
         view.insertSubview(strip, belowSubview: library.view)
-        corner.backgroundColor = .systemBackground
-        strip.addSubview(corner)
+        edge.backgroundColor = Theme.border
+        strip.addSubview(edge)
+        corner.backgroundColor = Theme.textBackground
+        strip.insertSubview(corner, belowSubview: edge)
         strip.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(stripTapped)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 1
@@ -81,6 +82,8 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
         strip.isUserInteractionEnabled = open
         corner.frame = CGRect(x: libraryWidth, y: 0, width: size.width - libraryWidth, height: view.safeAreaInsets.top + 44)
         corner.alpha = open ? 1 : 0
+        edge.frame = CGRect(x: open ? libraryWidth : 0, y: 0, width: 1, height: size.height)
+        edge.alpha = open ? 1 : 0
         library.view.frame = CGRect(x: open ? 0 : -libraryWidth, y: 0, width: libraryWidth, height: size.height)
         library.view.accessibilityElementsHidden = !open
         editor.view.accessibilityElementsHidden = open

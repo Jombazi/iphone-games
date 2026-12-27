@@ -27,7 +27,7 @@ python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("app_inte
 sources=("$app_dir/App.swift")
 [[ -f "$app_dir/Shared.swift" ]] && sources+=("$app_dir/Shared.swift")
 if [[ "$slug" == notts ]]; then
-  sources+=("$app_dir/Vault.swift" "$app_dir/Live.swift" "$app_dir/NoteNaming.swift" "$app_dir/Markdown.swift" "$app_dir/Editor.swift" "$app_dir/Panels.swift" "$app_dir/Attachment.swift")
+  sources+=("$app_dir/Vault.swift" "$app_dir/Live.swift" "$app_dir/NoteNaming.swift" "$app_dir/Markdown.swift" "$app_dir/RichText.swift" "$app_dir/Editor.swift" "$app_dir/Panels.swift" "$app_dir/Theme.swift" "$app_dir/EditorStyle.swift" "$app_dir/Settings.swift" "$app_dir/Attachment.swift")
 fi
 if [[ "$app_intents" == true ]]; then
   # Opt-in (app.json "app_intents": true): Shortcuts actions need the metadata Xcode normally generates.

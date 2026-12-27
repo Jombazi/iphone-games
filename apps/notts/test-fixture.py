@@ -27,7 +27,7 @@ let package = Package(name: "NottsVault", platforms: [.macOS(.v12)], targets: [
     .testTarget(name: "NottsVaultTests", dependencies: ["NottsVault"])
 ])
 ''')
-        for name in ("Vault.swift", "NoteNaming.swift"):
+        for name in ("Vault.swift", "NoteNaming.swift", "RichText.swift"):
             shutil.copyfile(source / name, root / "Sources/NottsVault" / name)
         for name in ("VaultTests.swift", "NoteNamingTests.swift"):
             tests = (source / name).read_text()

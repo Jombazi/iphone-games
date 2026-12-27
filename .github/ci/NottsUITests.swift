@@ -13,7 +13,8 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
         XCTAssertTrue(row(app, "Travel notes").exists)
         app.navigationBars["Notes"].buttons["Done"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
+        editor.tap()
         editor.typeText("!")
         XCTAssertTrue((editor.value as? String ?? "").contains("Bring a map!"))
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.43)).press(forDuration: 0.03, thenDragTo: editor.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.43)))
@@ -64,8 +65,10 @@ final class NottsUITests: XCTestCase {
         drag(0.2, 0.85, 1200)
         XCTAssertTrue(library.waitForExistence(timeout: 3))
         row(app, "Travel notes").tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
+        editor.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertFalse(library.exists)
     }
     /// Writes to the Mac's /tmp so CI can upload what the simulator actually drew.
     @MainActor private func shot(_ name: String) {
@@ -80,10 +83,46 @@ final class NottsUITests: XCTestCase {
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         editor.typeText("# Plan for **today**\nPlain **bold** and *italic* and snake_case_name\n> A quote\n\n- First\nSecond\n\n1. One\nTwo\n\n`code` ~~gone~~ ***both***\nEnd")
-        let value = editor.value as? String ?? ""
-        XCTAssertTrue(value.contains("- First\n- Second\n"), value)
-        XCTAssertTrue(value.contains("1. One\n2. Two\n"), value)
+        // On screen there is only text; the file still gets Markdown.
+        XCTAssertEqual(editor.value as? String, "\(drawn)Plan for today\nPlain bold and italic and snake_case_name\n\(drawn)A quote\n\(drawn)First\n\(drawn)Second\n1. One\n2. Two\ncode gone both\nEnd")
         sleep(1); shot("formatting")
+        XCTAssertEqual(markdown(app, editor), "# Plan for **today**\nPlain **bold** and *italic* and snake_case_name\n> A quote\n- First\n- Second\n1. One\n2. Two\n`code` ~~gone~~ ***both***\nEnd")
+    }
+    /// The Format buttons format the words: no symbols appear and nothing fails.
+    @MainActor func testFormatButtonsFormatTheSelection() throws {
+        let (app, editor) = launch(typing: "milk")
+        func pick(_ name: String) {
+            touch(app.buttons["Format"].firstMatch)
+            XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 5))
+            sleep(1); touch(app.buttons[name].firstMatch); sleep(1)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            XCTAssertEqual(editor.value as? String, "milk")
+        }
+        let bar = app.navigationBars.firstMatch.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 38, dy: bar.maxY + 24)).doubleTap(); sleep(1)
+        touch(app.buttons["Bold"].firstMatch); sleep(1)
+        XCTAssertEqual(editor.value as? String, "milk")
+        pick("Italic")
+        pick("Strikethrough")
+        shot("format-buttons")
+        pick("Italic")
+        let result = markdown(app, editor)
+        XCTAssertTrue(["**~~milk~~**", "~~**milk**~~"].contains(result), result)
+        XCTAssertEqual(editor.value as? String, "milk")
+    }
+    /// A box, bullet or other drawn thing, as the text view reports it.
+    private let drawn = "\u{FFFC}"
+    /// What the note's file contains, read through the Source view.
+    @MainActor private func markdown(_ app: XCUIApplication, _ editor: XCUIElement) -> String {
+        func pick(_ name: String) {
+            touch(app.buttons["More"].firstMatch)
+            XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 5))
+            sleep(1); touch(app.buttons[name].firstMatch); sleep(1)
+        }
+        pick("Source")
+        let value = editor.value as? String ?? ""
+        pick("Live Preview")
+        return value
     }
     /// Row labels also carry the date and preview.
     @MainActor private func rows(_ app: XCUIApplication, _ title: String) -> XCUIElementQuery {
@@ -102,7 +141,7 @@ final class NottsUITests: XCTestCase {
         editor.typeText(text)
         return (app, editor)
     }
-    /// Settings sits under the list, shows the card and colour circles, and never a list of theme names.
+    /// Every page of Settings opens, holds its controls and leads back; the note is untouched afterwards.
     @MainActor func testSettingsFromLibrary() throws {
         let (app, editor) = launch(typing: "Travel notes\nBring a map")
         app.buttons["library.open"].tap()
@@ -116,44 +155,159 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         sleep(1); shot("settings")
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        app.swipeUp()
-        XCTAssertTrue(app.buttons["Larger text"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.segmentedControls.buttons["Center"].exists)
+        func page(_ name: String, _ controls: [XCUIElement]) {
+            app.buttons["settings." + name].tap()
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 5), name)
+            sleep(1); shot("settings-" + name)
+            for control in controls {
+                for _ in 0..<5 where !control.exists { app.swipeUp() }
+                XCTAssertTrue(control.exists, name + ": " + control.description)
+            }
+            app.navigationBars[name].buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(settings.waitForExistence(timeout: 5), name)
+        }
+        page("Vault", [app.textFields["Address"], app.switches["Use mobile data"], app.buttons["Sync now"]])
+        page("Editor", [app.sliders["Text size"], app.switches["Pictures"], app.switches["Strike through completed items"], app.switches["Keep screen on"]])
+        page("Typing", [app.switches["Auto-correction"], app.switches["Predictive text"], app.switches["Hide keyboard when scrolling"]])
+        page("Keyboard bar", [app.buttons["Add Italic"], app.buttons["Add Hide keyboard"]])
+        page("New notes", [app.switches["Keyboard on new notes"]])
+        page("Notes list", [app.switches["Group by folder"], app.switches["Reverse order"], app.switches["Confirm before deleting"]])
+        page("Live card", [app.buttons["Larger text"], app.segmentedControls.buttons["Center"]])
         XCTAssertFalse(app.staticTexts["Theme"].exists)
-        sleep(1); shot("live-card")
         settings.buttons["Done"].tap()
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         library.buttons["Done"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
+        editor.tap()
         editor.typeText("!")
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
+    }
+    /// Choices reach the editor at once, and Reset undoes them.
+    @MainActor func testSettingsTakeEffectAndReset() throws {
+        let (app, editor) = launch(typing: "Travel notes\nBring a map")
+        func settings() {
+            app.buttons["library.open"].tap()
+            XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+            sleep(1); touch(app.buttons["Settings"].firstMatch)
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        }
+        func type() {
+            XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+            app.navigationBars["Notes"].buttons["Done"].tap()
+            XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+            editor.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        }
+        let italic = app.buttons["notts.editor.italic"]
+        XCTAssertFalse(italic.exists)
+        settings()
+        app.buttons["settings.Keyboard bar"].tap()
+        for name in ["Add Italic", "Add Hide keyboard", "Add Quote"] {
+            XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 5))
+            app.buttons[name].tap()
+            XCTAssertTrue(app.buttons[name].waitForNonExistence(timeout: 5), name)
+        }
+        app.navigationBars["Keyboard bar"].buttons.element(boundBy: 0).tap()
+        app.buttons["settings.Editor"].tap()
+        XCTAssertTrue(app.sliders["Text size"].waitForExistence(timeout: 5))
+        app.sliders["Text size"].adjust(toNormalizedSliderPosition: 0.7)
+        sleep(1); shot("settings-larger-text")
+        app.navigationBars["Editor"].buttons["Done"].tap()
+        type()
+        XCTAssertTrue(italic.exists)
+        sleep(1); shot("larger-text-and-bar")
+        touch(app.buttons["notts.editor.hide"])
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        settings()
+        for _ in 0..<3 where !app.buttons["Reset settings"].isHittable { app.swipeUp() }
+        app.buttons["Reset settings"].tap()
+        XCTAssertTrue(app.alerts["Reset settings?"].waitForExistence(timeout: 5))
+        app.alerts["Reset settings?"].buttons["Reset"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        type()
+        XCTAssertFalse(italic.exists)
+        XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map")
+    }
+    /// Notes from Obsidian and Joplin: the title is the first line, and no Markdown or properties show anywhere.
+    @MainActor func testNotesFromElsewhereHaveTheirTitleAsFirstLine() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests", "-nottsSamples"]
+        app.launch()
+        let editor = app.textViews.firstMatch, library = app.navigationBars["Notes"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        func open(_ title: String) {
+            app.buttons["library.open"].tap()
+            XCTAssertTrue(row(app, title).waitForExistence(timeout: 8), title)
+            sleep(1); shot("samples-" + title)
+            row(app, title).tap()
+            XCTAssertTrue(library.waitForNonExistence(timeout: 5))
+        }
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Router").waitForExistence(timeout: 8))
+        let label = row(app, "Router").label
+        XCTAssertTrue(label.contains("Hallway shelf Old password"), label)
+        sleep(1); row(app, "Router").tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Router\nHallway shelf\n\(drawn)Old password")
+        sleep(1); shot("title-from-file-name")
+        XCTAssertEqual(markdown(app, editor), "Router\nHallway **shelf**\n- [ ] ~~Old~~ password")
+        // A longer title is typed right on the first line.
+        let bar = app.navigationBars.firstMatch.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: bar.maxX - 30, dy: bar.maxY + 28)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("s"); sleep(1)
+        XCTAssertEqual(editor.value as? String, "Routers\nHallway shelf\n\(drawn)Old password")
+        shot("title-edited")
+        open("Door"); sleep(2)
+        XCTAssertEqual(editor.value as? String, "Door\n\(drawn)\nFront door")
+        shot("picture")
+        open("Empty")
+        XCTAssertEqual(editor.value as? String, "Empty")
+        open("Routers")
+        XCTAssertEqual(editor.value as? String, "Routers\nHallway shelf\n\(drawn)Old password")
+    }
+    /// Return after the title goes on in ordinary text, and joining the lines makes it title again.
+    @MainActor func testTitleLineWhileTyping() throws {
+        let (app, editor) = launch(typing: "Weekend")
+        editor.typeText("\nPack bags\nCall hotel")
+        sleep(1); shot("title")
+        editor.typeText("\n- [ ] Passport\nCharger")
+        XCTAssertEqual(editor.value as? String, "Weekend\nPack bags\nCall hotel\n\(drawn)Passport\n\(drawn)Charger")
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Weekend").waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Weekend").label.contains("Pack bags Call hotel Passport Charger"), row(app, "Weekend").label)
     }
     /// Swiping Settings away must keep what was typed, like Done.
     @MainActor func testSwipingSettingsAwaySavesTheAddress() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-demoSettings"]
         app.launch()
-        let settings = app.navigationBars["Settings"], address = app.textFields["Address"]
-        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        let settings = app.navigationBars["Settings"], vault = app.navigationBars["Vault"], address = app.textFields["Address"]
+        func open() {
+            XCTAssertTrue(settings.waitForExistence(timeout: 8))
+            app.buttons["settings.Vault"].tap()
+            XCTAssertTrue(address.waitForExistence(timeout: 8))
+        }
+        open()
         address.tap(); address.typeText("notes.invalid")
-        settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
-        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        vault.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+        XCTAssertTrue(vault.waitForNonExistence(timeout: 5))
         app.terminate(); app.launch()
-        XCTAssertTrue(address.waitForExistence(timeout: 8))
+        open()
         XCTAssertTrue((address.value as? String ?? "").contains("notes.invalid"))
     }
-    /// The menu holds only this note's actions. Rename gives the keyboard back; Delete asks first.
+    /// The menu holds only this note's actions. Cancelling File name gives the keyboard back; Delete asks first.
     @MainActor func testNoteMenu() throws {
         let (app, editor) = launch(typing: "Travel notes\nBring a map")
         touch(app.buttons["More"].firstMatch)
-        XCTAssertTrue(app.buttons["Rename"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["File name"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Settings"].exists)
         sleep(1); shot("menu")
-        touch(app.buttons["Rename"].firstMatch)
-        XCTAssertTrue(app.alerts["Rename"].waitForExistence(timeout: 5))
-        app.alerts["Rename"].buttons["Cancel"].tap()
-        XCTAssertTrue(app.alerts["Rename"].waitForNonExistence(timeout: 5))
+        touch(app.buttons["File name"].firstMatch)
+        XCTAssertTrue(app.alerts["File name"].waitForExistence(timeout: 5))
+        app.alerts["File name"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.alerts["File name"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.typeText("!")
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
@@ -162,11 +316,11 @@ final class NottsUITests: XCTestCase {
         sleep(1); touch(app.buttons["Favorite"].firstMatch); sleep(1)
         app.buttons["library.open"].tap()
         XCTAssertTrue(app.buttons["Favorites"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Recents"].exists)
-        XCTAssertEqual(rows(app, "Travel notes").count, 1)
+        // Under Favorites and still in its folder.
+        XCTAssertEqual(rows(app, "Travel notes").count, 2)
         sleep(1); shot("favorite")
         app.navigationBars["Notes"].buttons["Done"].tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
         func askToDelete() {
             touch(app.buttons["More"].firstMatch)
             XCTAssertTrue(app.buttons["Delete"].firstMatch.waitForExistence(timeout: 5))
@@ -183,7 +337,7 @@ final class NottsUITests: XCTestCase {
     @MainActor func testNewNoteSearchAndKeyboardBar() throws {
         let (app, editor) = launch(typing: "Milk")
         touch(app.buttons["Checklist"].firstMatch)
-        XCTAssertEqual(editor.value as? String, "- [ ] Milk")
+        XCTAssertEqual(editor.value as? String, "\(drawn)Milk")
         touch(app.navigationBars.firstMatch.buttons["New note"]); sleep(1)
         XCTAssertEqual(editor.value as? String ?? "", "")
         editor.typeText("Router\nHallway")
@@ -202,31 +356,68 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(editor.value as? String, "Router\nHallway")
     }
-    /// Pin and Unpin share a row; one tap must press only one of them. This simulator app has no Live Activities, so Pin reports an error.
-    @MainActor func testPinButtonsAreSeparate() throws {
+    /// Pinning from the list, without opening the note. The Lock Screen card itself can't be checked here.
+    @MainActor func testPinAndUnpinFromTheList() throws {
         let (app, _) = launch(typing: "Travel notes")
-        touch(app.buttons["More"].firstMatch)
-        XCTAssertTrue(app.buttons["Pin"].firstMatch.waitForExistence(timeout: 5))
-        sleep(1); touch(app.buttons["Pin"].firstMatch); sleep(2)
         app.buttons["library.open"].tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
-        touch(app.buttons["Live pins"].firstMatch)
-        let ok = app.alerts.buttons["OK"], pins = app.navigationBars["Live pins"]
-        if ok.waitForExistence(timeout: 5) { ok.tap() }
+        let travel = row(app, "Travel notes"), livePins = app.buttons["Live pins"].firstMatch
+        XCTAssertTrue(travel.waitForExistence(timeout: 5))
+        sleep(1); travel.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Pin"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); shot("note-actions")
+        touch(app.buttons["Pin"].firstMatch); sleep(3)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(livePins.isEnabled)
+        touch(livePins)
+        let pins = app.navigationBars["Live pins"], unpin = app.buttons["Unpin"].firstMatch
         XCTAssertTrue(pins.waitForExistence(timeout: 5))
-        let unpin = app.buttons["Unpin"].firstMatch
         XCTAssertTrue(unpin.waitForExistence(timeout: 5))
         sleep(1); shot("pins")
-        if app.buttons["Pin"].firstMatch.exists {
-            app.buttons["Pin"].firstMatch.tap()
-            if ok.waitForExistence(timeout: 5) { ok.tap() }
-            sleep(1)
-            XCTAssertTrue(unpin.exists)
-        }
         unpin.tap()
         XCTAssertTrue(unpin.waitForNonExistence(timeout: 5))
         pins.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        XCTAssertFalse(livePins.isEnabled)
+    }
+    /// Opening a note never takes it out of its folder. A new note starts in the chosen folder, and any note can move.
+    @MainActor func testFoldersKeepTheirNotesAndTakeNewOnes() throws {
+        let (app, editor) = launch(["-newNoteFolder", "Work"], typing: "Budget")
+        let folder = app.buttons["editor.folder"], picker = app.navigationBars["Folder"], library = app.navigationBars["Notes"]
+        XCTAssertEqual(folder.value as? String, "Work")
+        touch(app.navigationBars.firstMatch.buttons["New note"]); sleep(1)
+        touch(folder)
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["folder.Work"].waitForExistence(timeout: 5))
+        sleep(1); shot("folders")
+        touch(app.buttons["folder."])
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(folder.value as? String, "Notes")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        editor.typeText("Milk")
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Budget").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Work"].exists && app.buttons["Notes"].exists)
+        sleep(1); row(app, "Budget").tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Budget")
+        XCTAssertEqual(folder.value as? String, "Work")
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Recents"].exists)
+        XCTAssertTrue(app.buttons["Work"].exists && app.buttons["Notes"].exists)
+        XCTAssertEqual(rows(app, "Budget").count, 1)
+        sleep(1); shot("folders-list")
+        row(app, "Milk").press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Move"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Move"].firstMatch)
+        XCTAssertTrue(app.buttons["folder.Work"].waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["folder.Work"])
+        XCTAssertTrue(app.buttons["Notes"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Work"].exists)
+        XCTAssertEqual(rows(app, "Budget").count, 1)
+        XCTAssertEqual(rows(app, "Milk").count, 1)
+        sleep(1); shot("moved")
     }
     /// Slows the slide down so the recording shows what is on the panel halfway and that a tap slides it.
     @MainActor func testSlowSlideForTheRecording() throws {
@@ -247,14 +438,25 @@ final class NottsUITests: XCTestCase {
         let editor = app.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         editor.typeText("- [ ] milk")
-        // First line: 12 pt below the bar, checkbox after "- ".
+        XCTAssertEqual(editor.value as? String, "\(drawn)milk")
+        // First line: 12 pt below the bar, the box at the left margin.
         let bar = app.navigationBars.firstMatch.frame
-        let box = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 42, dy: bar.maxY + 24))
+        let box = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 34, dy: bar.maxY + 24))
+        sleep(1); shot("checkbox-open")
         box.tap(); sleep(1)
-        XCTAssertEqual(editor.value as? String, "- [x] milk")
         shot("checkbox")
+        XCTAssertEqual(markdown(app, editor), "- [x] milk")
         box.tap(); sleep(1)
-        XCTAssertEqual(editor.value as? String, "- [ ] milk")
+        XCTAssertEqual(markdown(app, editor), "- [ ] milk")
+        // Ticking a box while only reading must not bring the keyboard up.
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        sleep(1); app.navigationBars["Notes"].buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        box.tap()
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
+        XCTAssertEqual(editor.value as? String, "\(drawn)milk")
+        XCTAssertEqual(markdown(app, editor), "- [x] milk")
     }
     @MainActor func testStripTapClosesTheLibrary() throws {
         let app = XCUIApplication()

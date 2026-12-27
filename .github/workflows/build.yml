@@ -44,6 +44,8 @@ jobs:
             python3 "$d/test-fixture.py"
             xcrun swiftc -O -parse-as-library "$d/Markdown.swift" "$d/MarkdownTests.swift" -o "$RUNNER_TEMP/notts-markdown-tests"
             "$RUNNER_TEMP/notts-markdown-tests"
+            xcrun swiftc -O -parse-as-library "$d/RichText.swift" "$d/RichTextTests.swift" -o "$RUNNER_TEMP/notts-richtext-tests"
+            "$RUNNER_TEMP/notts-richtext-tests"
             xcrun swiftc -O -parse-as-library "$d/Shared.swift" "$d/PinTests.swift" -o "$RUNNER_TEMP/notts-pin-tests"
             "$RUNNER_TEMP/notts-pin-tests"
           elif compgen -G "$d/*Tests.swift" >/dev/null; then

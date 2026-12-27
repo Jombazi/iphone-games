@@ -1,7 +1,134 @@
 import XCTest
 import Foundation
 
+/// A small WebDAV server in memory.
+final class FakeServer: URLProtocol {
+    static var files: [String: (data: Data, version: Int)] = [:]
+    static var uploads = 0
+    private static let lock = NSLock()
+    static func reset(_ texts: [String: String]) { lock.lock(); files = texts.mapValues { (Data($0.utf8), 1) }; uploads = 0; lock.unlock() }
+    static func change(_ path: String, _ text: String) { lock.lock(); files[path] = (Data(text.utf8), (files[path]?.version ?? 0) + 1); lock.unlock() }
+    static var texts: [String: String] { lock.lock(); defer { lock.unlock() }; return files.mapValues { String(decoding: $0.data, as: UTF8.self) } }
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "example.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() { }
+    override func startLoading() {
+        Self.lock.lock()
+        let (status, headers, body) = answer()
+        Self.lock.unlock()
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    private func sent() -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open(); defer { stream.close() }
+        var data = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { return data }
+            data.append(contentsOf: buffer[..<count])
+        }
+    }
+    private func answer() -> (Int, [String: String], Data) {
+        var path = String(request.url!.path.dropFirst("/vault".count))
+        while path.hasPrefix("/") { path.removeFirst() }
+        while path.hasSuffix("/") { path.removeLast() }
+        let file = Self.files[path], tag = file.map { "\"v\($0.version)\"" }
+        let match = request.value(forHTTPHeaderField: "If-Match")
+        if let match, match != tag { return (412, [:], Data()) }
+        switch request.httpMethod {
+        case "GET", "HEAD":
+            guard let file, let tag else { return (404, [:], Data()) }
+            return (200, ["ETag": tag], request.httpMethod == "GET" ? file.data : Data())
+        case "PUT":
+            if file != nil, request.value(forHTTPHeaderField: "If-None-Match") == "*" { return (412, [:], Data()) }
+            let version = (file?.version ?? 0) + 1
+            Self.files[path] = (sent(), version); Self.uploads += 1
+            return (201, ["ETag": "\"v\(version)\""], Data())
+        case "DELETE": Self.files[path] = nil; return (204, [:], Data())
+        case "MKCOL": return (405, [:], Data())
+        case "PROPFIND": return (207, [:], Data(listing(path).utf8))
+        default: return (400, [:], Data())
+        }
+    }
+    private func listing(_ directory: String) -> String {
+        func entry(_ path: String, folder: Bool, tag: String?) -> String {
+            let href = ("/vault/" + path + (folder && !path.isEmpty ? "/" : "")).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)!
+            let properties = folder ? "<d:resourcetype><d:collection/></d:resourcetype>" : "<d:resourcetype/><d:getetag>\(tag ?? "")</d:getetag><d:getlastmodified>Sun, 27 Dec 2026 09:00:00 GMT</d:getlastmodified>"
+            return "<d:response><d:href>\(href)</d:href><d:propstat><d:prop>\(properties)</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        }
+        var out = entry(directory, folder: true, tag: nil), folders = Set<String>()
+        for (path, file) in Self.files where directory.isEmpty || path.hasPrefix(directory + "/") {
+            let rest = directory.isEmpty ? path : String(path.dropFirst(directory.count + 1)), parts = rest.split(separator: "/")
+            if parts.count == 1 { out += entry(path, folder: false, tag: "\"v\(file.version)\"") }
+            else { folders.insert((directory.isEmpty ? "" : directory + "/") + parts[0]) }
+        }
+        for folder in folders { out += entry(folder, folder: true, tag: nil) }
+        return "<d:multistatus xmlns:d=\"DAV:\">" + out + "</d:multistatus>"
+    }
+}
+
 final class VaultTests: XCTestCase {
+    private let server = VaultConfig(baseURL: URL(string: "https://example.invalid/vault/")!, username: "test")
+    private func connected(_ files: [String: String]) -> (VaultStore, URL) {
+        FakeServer.reset(files)
+        DAVClient.protocols = [FakeServer.self]
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { DAVClient.protocols = []; try? FileManager.default.removeItem(at: dir) }
+        return (VaultStore(directory: dir), dir)
+    }
+
+    func testFirstSyncDownloadsEverythingWithFewWrites() async throws {
+        var files: [String: String] = ["Work/_attachments/a.png": "not really"]
+        for number in 1...150 { files["Work/Note \(number).md"] = "Text \(number)" }
+        let (store, dir) = connected(files)
+        try await store.sync(config: server, password: "test")
+        let writes = await store.journalWrites
+        XCTAssertLessThan(writes, 10)
+        let saved = try await VaultStore(directory: dir).notes()
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: saved.map { ($0.path, $0.text) }), files.filter { $0.key.hasSuffix(".md") })
+        XCTAssertEqual(FakeServer.uploads, 0)
+        // Nothing changed, so the next one neither downloads nor writes.
+        try await store.sync(config: server, password: "test")
+        let after = await store.journalWrites
+        XCTAssertEqual(after, writes)
+        XCTAssertEqual(FakeServer.uploads, 0)
+    }
+
+    func testEditsReachTheServerAndNothingElseDoes() async throws {
+        let (store, _) = connected(["a.md": "one", "b.md": "two"])
+        try await store.sync(config: server, password: "test")
+        let a = try await store.notes()[0]
+        try await store.saveEditedText(id: a.id, text: "changed", titled: true)
+        let id = UUID()
+        try await store.saveCapture(VaultNote(id: id, path: "\(id.uuidString).md", text: "Milk\nEggs", titled: true))
+        try await store.sync(config: server, password: "test")
+        XCTAssertEqual(FakeServer.texts, ["a.md": "changed", "b.md": "two", "Milk.md": "Milk\nEggs"])
+        XCTAssertEqual(FakeServer.uploads, 2)
+    }
+
+    /// The server's version arrives between two letters: neither text may be lost.
+    func testServerChangeWhileTypingKeepsBothTexts() async throws {
+        let (store, _) = connected(["a.md": "one"])
+        try await store.sync(config: server, password: "test")
+        let note = try await store.notes()[0]
+        await store.setActiveCapture(note.id)
+        FakeServer.change("a.md", "from the computer")
+        try await store.sync(config: server, password: "test")
+        let kept = try await store.notes().map(\.text)
+        XCTAssertEqual(kept, ["one"])
+        try await store.saveEditedText(id: note.id, text: "one from the iPhone")
+        await store.setActiveCapture(nil)
+        try await store.sync(config: server, password: "test")
+        let texts = try await store.notes().map(\.text).sorted()
+        XCTAssertEqual(texts, ["from the computer", "one from the iPhone"])
+        XCTAssertEqual(FakeServer.texts.values.sorted(), texts)
+        XCTAssertEqual(FakeServer.texts["a.md"], "from the computer")
+    }
+
     func testCaptureTitleSurvivesReopenAndAvoidsRemoteCollision() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -21,6 +148,73 @@ final class VaultTests: XCTestCase {
         let edited = try await store.notes()
         XCTAssertEqual(edited.first?.path, "Hello (2).md")
         XCTAssertEqual(edited.first?.text, "# Changed\nbody")
+    }
+
+    func testNewNoteIsNamedInsideItsFolder() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = VaultStore(directory: dir)
+        let id = UUID(), moved = UUID()
+        try await store.saveCapture(VaultNote(id: id, path: "Work/Trips/\(id.uuidString).md", text: "# Lisbon"))
+        try await store.saveCapture(VaultNote(id: moved, path: "\(moved.uuidString).md", text: "Budget"))
+        try await store.move(id: moved, to: "Work")
+        let folders = try await store.folders()
+        XCTAssertEqual(folders, ["Work", "Work/Trips"])
+        try await store.prepareCaptureNames(remotePaths: ["Lisbon.md", "Work/Trips/lisbon.md"], excluding: [])
+        let paths = try await VaultStore(directory: dir).notes().map(\.path)
+        XCTAssertEqual(paths, ["Work/Budget.md", "Work/Trips/Lisbon (2).md"])
+        do {
+            try await store.saveCapture(VaultNote(path: "../\(UUID().uuidString).md", text: "x"))
+            XCTFail("unsafe folder accepted")
+        } catch { }
+    }
+
+    func testMoveKeepsTheNoteAndNeverReplacesAnother() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = VaultStore(directory: dir)
+        let note = VaultNote(path: "Inbox/Plan.md", text: "mine"), other = VaultNote(path: "Work/plan.md", text: "other")
+        try await store.save(note)
+        try await store.save(other)
+        try await store.updateFolders(["Work", "Empty", "Work/_attachments", "_attachments"])
+        try await store.move(id: note.id, to: "Work")
+        let notes = try await VaultStore(directory: dir).notes()
+        XCTAssertEqual(Set(notes.map(\.path)), ["Work/Plan (2).md", "Work/plan.md"])
+        XCTAssertTrue(notes.contains(other))
+        XCTAssertEqual(notes.first { $0.id == note.id }?.text, "mine")
+        let folders = try await store.folders()
+        XCTAssertEqual(folders, ["Empty", "Work"])
+        do {
+            try await store.move(id: note.id, to: "../outside")
+            XCTFail("unsafe folder accepted")
+        } catch { }
+        try await store.move(id: note.id, to: "")
+        let path = try await store.notes().first { $0.id == note.id }?.path
+        XCTAssertEqual(path, "Plan (2).md")
+    }
+
+    /// The server still has the file until the next sync, so going back must not look like a second, new file.
+    func testMovingAwayAndBackKeepsTheServerVersion() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let id = UUID(), journal = dir.appendingPathComponent("journal.json")
+        let json = "{\"notes\":[{\"note\":{\"id\":\"\(id.uuidString)\",\"path\":\"Inbox/a.md\",\"text\":\"x\"},\"etag\":\"v1\",\"dirty\":false,\"revision\":\"\(UUID().uuidString)\"}],\"attachments\":[],\"deletions\":[]}"
+        try Data(json.utf8).write(to: journal)
+        func saved() throws -> (etag: String?, deletions: [String]) {
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: journal)) as? [String: Any]
+            let notes = object?["notes"] as? [[String: Any]], deletions = object?["deletions"] as? [[String: Any]]
+            return (notes?.first?["etag"] as? String, (deletions ?? []).compactMap { $0["path"] as? String })
+        }
+        let store = VaultStore(directory: dir)
+        try await store.move(id: id, to: "Work")
+        let away = try saved()
+        XCTAssertNil(away.etag)
+        XCTAssertEqual(away.deletions, ["Inbox/a.md"])
+        try await store.move(id: id, to: "Inbox")
+        let back = try saved()
+        XCTAssertEqual(back.etag, "v1")
+        XCTAssertEqual(back.deletions, [])
     }
 
     func testManualRenameAndLegacyUUIDRemainUntouched() async throws {
@@ -126,6 +320,22 @@ final class VaultTests: XCTestCase {
             try await reopened.saveAttachment(data, at: "../outside")
             XCTFail("unsafe path accepted")
         } catch { }
+    }
+
+    func testLinksFindTheirFileTheWayObsidianDoes() {
+        let paths = ["Obsidian/_attachments/Door.png", "Obsidian/_attachments/a/Bill.pdf", "joplin/صورة.jpg", "Top.png", "Obsidian/Trip/Map 1.png"]
+        func find(_ link: String, _ note: String) -> String? { AttachmentLookup.path(link, from: note, in: paths) }
+        XCTAssertEqual(find("Door.png", "Obsidian/Home.md"), "Obsidian/_attachments/Door.png")
+        XCTAssertEqual(find("door.PNG|300", "Home.md"), "Obsidian/_attachments/Door.png")
+        XCTAssertEqual(find("_attachments/a/Bill.pdf|Bill.pdf", "Obsidian/Home.md"), "Obsidian/_attachments/a/Bill.pdf")
+        XCTAssertEqual(find("Bill.pdf#page=2", "joplin/Home.md"), "Obsidian/_attachments/a/Bill.pdf")
+        XCTAssertEqual(find("../Top.png", "joplin/Home.md"), "Top.png")
+        XCTAssertEqual(find("../../../Top.png", "joplin/Home.md"), "Top.png")
+        XCTAssertEqual(find("Map%201.png", "Obsidian/Trip/Day.md"), "Obsidian/Trip/Map 1.png")
+        XCTAssertEqual(find("صورة.jpg", "Obsidian/Home.md"), "joplin/صورة.jpg")
+        XCTAssertNil(find("oor.png", "Obsidian/Home.md"))
+        XCTAssertNil(find("https://example.com/Door.png", "Obsidian/Home.md"))
+        XCTAssertNil(find("Missing.png", "Obsidian/Home.md"))
     }
 
     func testExistingUnboundCacheCannotBeUploadedToAConfiguredVault() async throws {

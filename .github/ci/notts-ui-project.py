@@ -29,9 +29,9 @@ plist = out/'Info.plist'
 plist.write_bytes(plistlib.dumps({
     'CFBundleIdentifier':'$(PRODUCT_BUNDLE_IDENTIFIER)', 'CFBundleExecutable':'$(EXECUTABLE_NAME)',
     'CFBundleName':'$(PRODUCT_NAME)', 'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':'1.0',
-    'CFBundleVersion':'1', 'UILaunchScreen':{}, 'UIUserInterfaceStyle':manifest['interface_style'], 'NSCameraUsageDescription':manifest['camera_usage']
+    'CFBundleVersion':'1', 'UILaunchScreen':{}, 'NSSupportsLiveActivities':True, 'UIUserInterfaceStyle':manifest['interface_style'], 'NSCameraUsageDescription':manifest['camera_usage']
 }))
-app_refs = [file(root/'apps/notts'/f'{name}.swift') for name in ('App','Shared','Vault','Live','NoteNaming','Markdown','Editor','Panels','Attachment')]
+app_refs = [file(root/'apps/notts'/f'{name}.swift') for name in ('App','Shared','Vault','Live','NoteNaming','Markdown','RichText','Editor','Panels','Theme','EditorStyle','Settings','Attachment')]
 test_ref = file(root/'.github/ci/NottsUITests.swift')
 attachment_test = file(root/'apps/notts/AttachmentTests.swift')
 app_product = obj('PBXFileReference', path='Notts.app', sourceTree='BUILT_PRODUCTS_DIR', explicitFileType='wrapper.application')
