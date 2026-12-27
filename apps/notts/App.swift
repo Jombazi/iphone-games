@@ -80,9 +80,17 @@ import Security
             UIColor.systemTeal.setFill(); context.fill(CGRect(x: 0, y: 0, width: 900, height: 500))
             UIColor.systemOrange.setFill(); context.cgContext.fillEllipse(in: CGRect(x: 300, y: 100, width: 300, height: 300))
         }
+        let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842)).pdfData { context in
+            for page in 1...3 {
+                context.beginPage()
+                ("Page \(page)" as NSString).draw(at: CGPoint(x: 60, y: 60), withAttributes: [.font: UIFont.systemFont(ofSize: 40)])
+            }
+        }
         pending = Task {
             do {
                 try await store.saveAttachment(picture, at: "Obsidian/_attachments/Door.png")
+                try await store.saveAttachment(pdf, at: "Obsidian/_attachments/Manual.pdf")
+                try await store.save(VaultNote(path: "Obsidian/Heating.md", text: "![[Manual.pdf]]\nBoiler"))
                 try await store.save(VaultNote(path: "Obsidian/Router.md", text: "---\njoplin_id: \"1\"\ntags:\n  - FAV\n---\n\nHallway **shelf**\n- [ ] ~~Old~~ password"))
                 try await store.save(VaultNote(path: "Obsidian/Door.md", text: "![[Door.png]]\nFront door"))
                 try await store.save(VaultNote(path: "Obsidian/Empty.md", text: ""))

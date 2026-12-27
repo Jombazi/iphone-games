@@ -221,14 +221,21 @@ struct AttachmentPicker: UIViewControllerRepresentable {
 
 struct NottsFilePreview: View {
     let url: URL
+    @Environment(\.dismiss) private var dismiss
     @State private var temporaryDirectory: URL?
     @State private var previewURL: URL?
     @State private var error: String?
 
     var body: some View {
-        Group {
-            if let previewURL { QuickLookFile(url: previewURL) }
-            else if let error { Text(error) }
+        NavigationStack {
+            Group {
+                if let previewURL { QuickLookFile(url: previewURL).ignoresSafeArea(edges: .bottom) }
+                else if let error { Text(error) }
+                else { Color.clear }
+            }
+            .navigationTitle(url.lastPathComponent)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .onAppear {
             guard previewURL == nil, error == nil else { return }

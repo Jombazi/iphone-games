@@ -269,6 +269,43 @@ final class NottsUITests: XCTestCase {
         open("Routers")
         XCTAssertEqual(editor.value as? String, "Routers\nHallway shelf\n\(drawn)Old password")
     }
+    /// An opened file always has a way out, from the note and from its list of attachments.
+    @MainActor func testOpenedPDFCloses() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests", "-nottsSamples"]
+        app.launch()
+        let editor = app.textViews.firstMatch, library = app.navigationBars["Notes"], file = app.navigationBars["Manual.pdf"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Heating").waitForExistence(timeout: 8))
+        sleep(1); row(app, "Heating").tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5)); sleep(1)
+        // The file is on the second line, under the title.
+        let bar = app.navigationBars.firstMatch.frame
+        for y in [66, 78, 54] as [CGFloat] where !file.exists {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: bar.maxY + y)).tap()
+            _ = file.waitForExistence(timeout: 4)
+        }
+        XCTAssertTrue(file.exists)
+        sleep(2); shot("pdf")
+        // Still there after scrolling through the pages.
+        app.swipeUp(); sleep(1); shot("pdf-scrolled")
+        XCTAssertTrue(file.buttons["Done"].isHittable)
+        file.buttons["Done"].tap()
+        XCTAssertTrue(file.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Heating\n\(drawn)\nBoiler")
+
+        touch(app.buttons["More"].firstMatch)
+        XCTAssertTrue(app.buttons["Attachments"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Attachments"].firstMatch)
+        let list = app.navigationBars["Attachments"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5)); sleep(1)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Manual.pdf'")).firstMatch.tap()
+        XCTAssertTrue(file.waitForExistence(timeout: 5)); sleep(1)
+        file.buttons["Done"].tap()
+        XCTAssertTrue(file.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(list.exists)
+    }
     /// Return after the title goes on in ordinary text, and joining the lines makes it title again.
     @MainActor func testTitleLineWhileTyping() throws {
         let (app, editor) = launch(typing: "Weekend")
