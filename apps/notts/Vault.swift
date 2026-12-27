@@ -35,7 +35,7 @@ private struct NoteRecord: Codable {
 }
 private struct AttachmentRecord: Codable {
     var path: String
-    var data: Data
+    var blob: UUID
     var etag: String?
     var dirty: Bool
     var revision: UUID = UUID()
@@ -51,6 +51,7 @@ private struct Journal: Codable {
     var vault: VaultConfig?
     var journalVersion: Int? = 1
     var inFlightNote: NoteRecord?
+    var removedRemoteNotes: [VaultNote]?
 }
 
 private func validPath(_ path: String, markdown: Bool = false) -> Bool {
@@ -84,6 +85,18 @@ actor VaultStore {
         let data = try JSONEncoder().encode(value)
         try data.write(to: directory.appendingPathComponent("journal.json"), options: .atomic)
         journal = value
+    }
+
+    private func blobURL(_ id: UUID) -> URL {
+        directory.appendingPathComponent("Attachments", isDirectory: true).appendingPathComponent(id.uuidString)
+    }
+
+    private func writeBlob(_ data: Data) throws -> UUID {
+        let id = UUID()
+        let url = blobURL(id)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        return id
     }
 
     func notes() throws -> [VaultNote] {
@@ -121,7 +134,8 @@ actor VaultStore {
 
     func attachment(_ path: String) throws -> Data? {
         guard validPath(path) else { throw VaultError.invalidPath }
-        return try load().attachments.first(where: { $0.path == path })?.data
+        guard let item = try load().attachments.first(where: { $0.path == path }) else { return nil }
+        return try Data(contentsOf: blobURL(item.blob), options: .mappedIfSafe)
     }
 
     func saveAttachment(_ data: Data, at path: String) throws {
@@ -130,10 +144,14 @@ actor VaultStore {
         guard !state.notes.contains(where: { $0.note.path == path }) else { throw VaultError.duplicatePath }
         if let i = state.attachments.firstIndex(where: { $0.path == path }) {
             let old = state.attachments[i]
-            if old.data == data { return }
-            state.attachments[i] = AttachmentRecord(path: path, data: data, etag: old.etag, dirty: true)
-        } else { state.attachments.append(AttachmentRecord(path: path, data: data, etag: nil, dirty: true)) }
-        try persist(state)
+            if try Data(contentsOf: blobURL(old.blob), options: .mappedIfSafe) == data { return }
+            state.attachments[i] = AttachmentRecord(path: path, blob: try writeBlob(data), etag: old.etag, dirty: true)
+            try persist(state)
+            try? FileManager.default.removeItem(at: blobURL(old.blob))
+        } else {
+            state.attachments.append(AttachmentRecord(path: path, blob: try writeBlob(data), etag: nil, dirty: true))
+            try persist(state)
+        }
     }
 
     func sync(config: VaultConfig, password: String) async throws {
@@ -141,7 +159,7 @@ actor VaultStore {
         syncing = true
         defer { syncing = false }
         let client = try DAVClient(config: config, password: password)
-        var binding = try load()
+        let binding = try load()
         if let previous = binding.vault {
             guard previous == config else { throw VaultError.differentVault }
         } else {
@@ -151,19 +169,17 @@ actor VaultStore {
                   binding.deletions.isEmpty,
                   !binding.notes.contains(where: { $0.etag != nil || !$0.dirty }),
                   !binding.attachments.contains(where: { $0.etag != nil || !$0.dirty }) else { throw VaultError.unboundCache }
-            binding.vault = config
-            binding.journalVersion = 1
-            try persist(binding)
-        }
-        let remote = try await client.list()
-        // Do not alter local data unless a complete listing has succeeded.
-        for item in remote.values where !item.collection {
-            guard item.etag != nil else { throw VaultError.missingETag }
         }
         // A complete snapshot is required before processing any queued operation.
-        let listing = remote
+        let listing = try await client.list()
         for item in listing.values where !item.collection {
             guard item.etag != nil else { throw VaultError.missingETag }
+        }
+        if binding.vault == nil {
+            var state = try load()
+            state.vault = config
+            state.journalVersion = 1
+            try persist(state)
         }
         if let pending = try load().inFlightNote {
             let remoteETag = listing[pending.note.path]?.etag
@@ -209,7 +225,8 @@ actor VaultStore {
                 state = try load()
                 if let i = state.attachments.firstIndex(where: { $0.path == item.path }) {
                     if state.attachments[i].etag == etag { continue }
-                    if state.attachments[i].dirty && state.attachments[i].data == data {
+                    if state.attachments[i].dirty,
+                       try Data(contentsOf: blobURL(state.attachments[i].blob), options: .mappedIfSafe) == data {
                         state.attachments[i].etag = etag; state.attachments[i].dirty = false
                         try persist(state); continue
                     }
@@ -217,14 +234,36 @@ actor VaultStore {
                         let conflictPath = uniquePath(item.path, state: state, remote: listing)
                         state.attachments[i].path = conflictPath
                         state.attachments[i].etag = nil; state.attachments[i].revision = UUID()
-                        state.attachments.append(AttachmentRecord(path: item.path, data: data, etag: etag, dirty: false))
-                    } else { state.attachments[i].data = data; state.attachments[i].etag = etag; state.attachments[i].revision = UUID() }
-                } else { state.attachments.append(AttachmentRecord(path: item.path, data: data, etag: etag, dirty: false)) }
+                        state.attachments.append(AttachmentRecord(path: item.path, blob: try writeBlob(data), etag: etag, dirty: false))
+                    } else {
+                        let prior = state.attachments[i].blob
+                        state.attachments[i] = AttachmentRecord(path: item.path, blob: try writeBlob(data), etag: etag, dirty: false)
+                        try persist(state)
+                        try? FileManager.default.removeItem(at: blobURL(prior))
+                        continue
+                    }
+                } else { state.attachments.append(AttachmentRecord(path: item.path, blob: try writeBlob(data), etag: etag, dirty: false)) }
                 try persist(state)
             }
         }
-        // Keep local clean files when remote files vanish: an external delete must
-        // not silently erase a user's only copy. They are not re-uploaded.
+        // Confirm disappearance independently; a partial listing must never
+        // discard bytes. Keep the original in local recovery storage.
+        for record in try load().notes where record.etag != nil && listing[record.note.path] == nil {
+            guard try await client.isMissing(record.note.path) else { continue }
+            var current = try load()
+            guard let index = current.notes.firstIndex(where: {
+                $0.note.id == record.note.id && $0.revision == record.revision
+            }) else { continue }
+            if record.dirty {
+                current.notes[index].note.path = uniquePath(record.note.path, state: current, remote: listing)
+                current.notes[index].etag = nil
+                current.notes[index].revision = UUID()
+            } else {
+                current.removedRemoteNotes = (current.removedRemoteNotes ?? []) + [record.note]
+                current.notes.remove(at: index)
+            }
+            try persist(current)
+        }
         for record in try load().notes where record.dirty {
             try await client.makeParents(record.note.path)
             var before = try load()
@@ -234,17 +273,24 @@ actor VaultStore {
             let response = try await client.put(record.note.path, data: Data(record.note.text.utf8), etag: record.etag)
             if response.status == 412 { try finishWrite(record, etag: nil); throw VaultError.conflict }
             guard (200...299).contains(response.status) else { throw VaultError.http(response.status) }
-            // Recover the receipt from the next exact listing if PUT omitted it.
-            guard let etag = response.etag else { return }
+            let etag: String?
+            if let value = response.etag { etag = value }
+            else { etag = try await client.receipt(record.note.path, content: Data(record.note.text.utf8)) }
+            // If another writer changed it after PUT, reconcile before advancing.
+            guard let etag else { return }
             try finishWrite(record, etag: etag)
         }
         for record in try load().attachments where record.dirty {
             try await client.makeParents(record.path)
             guard try load().attachments.contains(where: { $0.path == record.path && $0.revision == record.revision && $0.dirty }) else { continue }
-            let response = try await client.put(record.path, data: record.data, etag: record.etag)
+            let data = try Data(contentsOf: blobURL(record.blob), options: .mappedIfSafe)
+            let response = try await client.put(record.path, data: data, etag: record.etag)
             if response.status == 412 { throw VaultError.conflict }
             guard (200...299).contains(response.status) else { throw VaultError.http(response.status) }
-            guard let etag = response.etag else { continue }
+            let etag: String?
+            if let value = response.etag { etag = value }
+            else { etag = try await client.receipt(record.path, content: data) }
+            guard let etag else { continue }
             var s = try load()
             if let i = s.attachments.firstIndex(where: { $0.path == record.path }) {
                 s.attachments[i].etag = etag
@@ -371,6 +417,18 @@ private final class DAVClient {
     }
     func delete(_ path: String, etag: String) async throws -> Int {
         try await request(url(path), method: "DELETE", headers: ["If-Match": etag]).1.statusCode
+    }
+    func isMissing(_ path: String) async throws -> Bool {
+        let (_, response) = try await request(url(path), method: "HEAD", headers: ["Cache-Control": "no-cache"])
+        if response.statusCode == 404 { return true }
+        guard response.statusCode == 200 else { throw VaultError.http(response.statusCode) }
+        return false
+    }
+    func receipt(_ path: String, content: Data) async throws -> String? {
+        let (body, response) = try await request(url(path), method: "GET", headers: ["Cache-Control": "no-cache"])
+        if response.statusCode == 404 { return nil }
+        guard response.statusCode == 200 else { throw VaultError.http(response.statusCode) }
+        return body == content ? response.value(forHTTPHeaderField: "ETag") : nil
     }
     func put(_ path: String, data: Data, etag: String?) async throws -> (status: Int, etag: String?) {
         let headers = etag.map { ["If-Match": $0] } ?? ["If-None-Match": "*"]
