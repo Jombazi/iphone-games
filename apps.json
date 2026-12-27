@@ -212,11 +212,20 @@
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "3.0",
+      "version": "4.0",
       "versionDate": "2026-12-27",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-3/notts-v3.0.ipa",
-      "size": 1224402,
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-4/notts-v4.0.ipa",
+      "size": 1496021,
       "versions": [
+        {
+          "version": "4.0",
+          "buildVersion": "4",
+          "date": "2026-12-27",
+          "localizedDescription": "The first line of a note is its title, larger and bold, in the same text. Formatting is shown without Markdown symbols, and checkboxes can be tapped. Settings has seven pages, with choices for text, typing, the keyboard bar, new notes, the list, sync and the live card.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-4/notts-v4.0.ipa",
+          "size": 1496021,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "3.0",
           "buildVersion": "3",
