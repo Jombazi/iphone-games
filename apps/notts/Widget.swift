@@ -14,8 +14,6 @@ struct PinWidgets: WidgetBundle {
 }
 
 struct PinLiveActivity: Widget {
-    static let accent = Color(red: 1.0, green: 0.62, blue: 0.1)
-
     static func lockScreen(_ context: ActivityViewContext<PinAttributes>) -> some View {
         let theme = CardTheme(stored: context.state.theme)
         return PinCard(text: context.noteText, size: CardSize(stored: context.state.size),
@@ -40,11 +38,11 @@ struct PinLiveActivity: Widget {
                 IslandNote(text: context.noteText, tick: .intent(context.noteID))
             }
         } compactLeading: {
-            Image(systemName: "pin.fill").foregroundColor(PinLiveActivity.accent)
+            Ribbon().fill(Ribbon.fill()).frame(width: 11, height: 18).accessibilityLabel("Notts")
         } compactTrailing: {
             Text(Pin.label(context.noteText)).font(.caption).lineLimit(1).frame(maxWidth: 64)
         } minimal: {
-            Image(systemName: "pin.fill").foregroundColor(PinLiveActivity.accent)
+            Ribbon().fill(Ribbon.fill()).frame(width: 11, height: 18).accessibilityLabel("Notts")
         }
         .widgetURL(Pin.tapURL(source: context.attributes.source, id: context.noteID))
     }

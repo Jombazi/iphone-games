@@ -533,6 +533,47 @@ final class NottsUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, "\(drawn)milk")
         XCTAssertEqual(markdown(app, editor), "- [x] milk")
     }
+    /// Typed Arabic starts at the right, with its box there too. English after it starts at the left again.
+    @MainActor func testTypedArabicStartsAtTheRight() throws {
+        let (app, editor) = launch(typing: "- [ ] حليب")
+        XCTAssertEqual(editor.value as? String, "\(drawn)حليب")
+        let bar = app.navigationBars.firstMatch.frame, corner = app.coordinate(withNormalizedOffset: .zero)
+        sleep(1); shot("arabic-typed")
+        corner.withOffset(CGVector(dx: 34, dy: bar.maxY + 24)).tap(); sleep(1)
+        XCTAssertEqual(markdown(app, editor), "- [ ] حليب")
+        corner.withOffset(CGVector(dx: bar.maxX - 34, dy: bar.maxY + 24)).tap(); sleep(1)
+        XCTAssertEqual(markdown(app, editor), "- [x] حليب")
+        tapBelowText(editor)
+        editor.typeText("\nMilk\nخبز"); sleep(1)
+        XCTAssertEqual(editor.value as? String, "\(drawn)حليب\n\(drawn)Milk\n\(drawn)خبز")
+        shot("arabic-mixed")
+        XCTAssertEqual(markdown(app, editor), "- [x] حليب\n- [ ] Milk\n- [ ] خبز")
+    }
+    /// For the pictures: a mixed note in the list, in the editor, in Source and on its card.
+    @MainActor func testArabicNoteScreens() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-nottsUITests", "-nottsSamples"]
+        app.launch()
+        let editor = app.textViews.firstMatch, library = app.navigationBars["Notes"], trip = row(app, "رحلة")
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(trip.waitForExistence(timeout: 8))
+        sleep(1); shot("arabic-library")
+        trip.tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5)); sleep(1); shot("arabic-note")
+        touch(app.buttons["More"].firstMatch)
+        XCTAssertTrue(app.buttons["Source"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Source"].firstMatch); sleep(1); shot("arabic-source")
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(trip.waitForExistence(timeout: 5))
+        sleep(1); trip.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Pin"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Pin"].firstMatch); sleep(3)
+        touch(app.buttons["Live pins"].firstMatch)
+        XCTAssertTrue(app.buttons["Unpin"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); shot("arabic-card")
+        app.buttons["Unpin"].firstMatch.tap()
+    }
     @MainActor func testStripTapClosesTheLibrary() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests"]

@@ -584,7 +584,14 @@ struct NottsEditor: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             guard !working else { return }
             let change = pending, touched = edited
-            guard !parent.sourceMode, textView.markedTextRange == nil else { publish(); return }
+            guard !parent.sourceMode, textView.markedTextRange == nil else {
+                if textView.markedTextRange == nil, let touched {
+                    // A first Arabic letter turns the line here too.
+                    edited = nil; working = true; style(touched); working = false
+                    applyTyping()
+                }
+                publish(); return
+            }
             pending = nil; edited = nil
             var caret = textView.selectedRange.location
             working = true
@@ -652,7 +659,9 @@ struct NottsEditor: UIViewRepresentable {
             guard let view else { return }
             let line = lineRange(at: view.selectedRange.location), code = parent.sourceMode ? nil : block(at: line.location)
             var attributes = look(marks: typingMarks, code: code != nil, kinds: parent.sourceMode ? [] : lead(of: line).kinds, title: isTitle(line))
-            attributes[.paragraphStyle] = paragraph(indent: 0)
+            // An empty note starts on the side of the keyboard's language.
+            let keyboard = storage.length > 0 ? nil : view.textInputMode?.primaryLanguage.map { NSLocale.characterDirection(forLanguage: $0) == .rightToLeft }
+            attributes[.paragraphStyle] = paragraph(indent: 0, fromRight: keyboard ?? fromRight(line))
             attributes.merge(RichText.attributes(marks: typingMarks, block: code)) { _, new in new }
             view.typingAttributes = attributes
         }
@@ -676,8 +685,17 @@ struct NottsEditor: UIViewRepresentable {
         }
         /// The first line is the title, as in Apple's Notes and in Drafts.
         private func isTitle(_ line: NSRange) -> Bool { line.location == 0 && !parent.sourceMode && block(at: 0) == nil }
-        private func paragraph(indent: CGFloat) -> NSParagraphStyle {
+        /// Arabic and Hebrew lines read from the right. A line without letters follows the one above; code never turns.
+        private func fromRight(_ line: NSRange) -> Bool {
+            guard parent.sourceMode || block(at: line.location) == nil else { return false }
+            if let right = Pin.readsFromRight(storage.mutableString.substring(with: line)) { return right }
+            guard line.location > 0 else { return false }
+            return (storage.attribute(.paragraphStyle, at: line.location - 1, effectiveRange: nil) as? NSParagraphStyle)?.baseWritingDirection == .rightToLeft
+        }
+        private func paragraph(indent: CGFloat, fromRight: Bool) -> NSParagraphStyle {
             let paragraph = NSMutableParagraphStyle()
+            paragraph.baseWritingDirection = fromRight ? .rightToLeft : .leftToRight
+            paragraph.alignment = fromRight ? .right : .left
             paragraph.lineSpacing = parent.style.lineSpacing
             paragraph.headIndent = indent
             return paragraph
@@ -723,7 +741,7 @@ struct NottsEditor: UIViewRepresentable {
         }
         private func styleLine(_ line: NSRange, whole: NSRange) {
             let start: (kinds: [RichText.Kind], caret: Int, indent: Int) = parent.sourceMode ? ([], 0, 0) : lead(of: line)
-            let title = isTitle(line)
+            let title = isTitle(line), fromRight = self.fromRight(line)
             var parts: [(range: NSRange, old: [NSAttributedString.Key: Any])] = []
             storage.enumerateAttributes(in: whole) { attributes, part, _ in parts.append((part, attributes)) }
             for (range, old) in parts {
@@ -733,7 +751,7 @@ struct NottsEditor: UIViewRepresentable {
                 storage.setAttributes(new, range: range)
                 guard let raw else { continue }
                 for i in range.location..<NSMaxRange(range) where storage.mutableString.character(at: i) == RichText.atom {
-                    storage.addAttribute(.attachment, value: attachment(raw, title: title), range: NSRange(location: i, length: 1))
+                    storage.addAttribute(.attachment, value: attachment(raw, title: title, fromRight: fromRight), range: NSRange(location: i, length: 1))
                     storage.removeAttribute(.strikethroughStyle, range: NSRange(location: i, length: 1))
                 }
             }
@@ -745,10 +763,10 @@ struct NottsEditor: UIViewRepresentable {
             }
             // Wrapped lines start under the text, not under the box or number.
             let indent = start.indent > 0 ? storage.attributedSubstring(from: NSRange(location: line.location, length: start.indent)).size().width : 0
-            storage.addAttribute(.paragraphStyle, value: paragraph(indent: ceil(indent)), range: whole)
+            storage.addAttribute(.paragraphStyle, value: paragraph(indent: ceil(indent), fromRight: fromRight), range: whole)
         }
-        private func attachment(_ raw: String, title: Bool) -> NSTextAttachment {
-            let key = (title ? "1" : "0") + raw
+        private func attachment(_ raw: String, title: Bool, fromRight: Bool) -> NSTextAttachment {
+            let key = (title ? "1" : "0") + (fromRight ? "1" : "0") + raw
             if let old = drawn[key] { return old }
             let font = parent.style.font(scale: title ? parent.style.titleScale : 1), limit = max(120, width), new = NSTextAttachment()
             func use(_ image: UIImage, _ label: String?, below: CGFloat? = nil) {
@@ -758,9 +776,9 @@ struct NottsEditor: UIViewRepresentable {
                 new.accessibilityLabel = label
             }
             switch RichText.kind(of: raw) {
-            case .check(let done): use(Drawing.box(done: done, font: font), done ? "Checked" : "Not checked")
-            case .bullet: use(Drawing.bullet(font: font), nil)
-            case .quote: use(Drawing.bar(font: font), "Quote", below: font.descender)
+            case .check(let done): use(Drawing.box(done: done, font: font, fromRight: fromRight), done ? "Checked" : "Not checked")
+            case .bullet: use(Drawing.bullet(font: font, fromRight: fromRight), nil)
+            case .quote: use(Drawing.bar(font: font, fromRight: fromRight), "Quote", below: font.descender)
             case .rule: use(Drawing.rule(width: limit, font: font), nil)
             case .embed:
                 let embed = RichText.embed(raw)
@@ -867,21 +885,22 @@ private enum Drawing {
     static let nothing = image(CGSize(width: 1, height: 1)) { }
     private static func image(_ size: CGSize, _ draw: () -> Void) -> UIImage { UIGraphicsImageRenderer(size: size).image { _ in draw() } }
 
-    static func box(done: Bool, font: UIFont) -> UIImage {
+    // The wide gap of a box, bullet or bar is on the side of the text.
+    static func box(done: Bool, font: UIFont, fromRight: Bool) -> UIImage {
         let symbol = icon(done ? "checkmark.square.fill" : "square", font.pointSize * 1.2, done ? Theme.link : Theme.markup)
-        return image(CGSize(width: ceil(symbol.size.width) + 10, height: ceil(symbol.size.height))) { symbol.draw(at: CGPoint(x: 2, y: 0)) }
+        return image(CGSize(width: ceil(symbol.size.width) + 10, height: ceil(symbol.size.height))) { symbol.draw(at: CGPoint(x: fromRight ? 8 : 2, y: 0)) }
     }
-    static func bullet(font: UIFont) -> UIImage {
-        let dot = (font.pointSize * 0.34).rounded()
-        return image(CGSize(width: ceil(font.pointSize * 1.1), height: dot)) {
+    static func bullet(font: UIFont, fromRight: Bool) -> UIImage {
+        let dot = (font.pointSize * 0.34).rounded(), width = ceil(font.pointSize * 1.1)
+        return image(CGSize(width: width, height: dot)) {
             Theme.markup.setFill()
-            UIBezierPath(ovalIn: CGRect(x: 4, y: 0, width: dot, height: dot)).fill()
+            UIBezierPath(ovalIn: CGRect(x: fromRight ? width - dot - 4 : 4, y: 0, width: dot, height: dot)).fill()
         }
     }
-    static func bar(font: UIFont) -> UIImage {
+    static func bar(font: UIFont, fromRight: Bool) -> UIImage {
         image(CGSize(width: 14, height: ceil(font.lineHeight))) {
             Theme.markup.setFill()
-            UIBezierPath(roundedRect: CGRect(x: 1, y: 0, width: 3, height: ceil(font.lineHeight)), cornerRadius: 1.5).fill()
+            UIBezierPath(roundedRect: CGRect(x: fromRight ? 10 : 1, y: 0, width: 3, height: ceil(font.lineHeight)), cornerRadius: 1.5).fill()
         }
     }
     static func rule(width: CGFloat, font: UIFont) -> UIImage {

@@ -140,6 +140,9 @@ struct PinTests {
         // The card shows no Markdown, so its words are compared with the note's words.
         precondition(Pin.apply(tick(1, "Milk", true), to: "Hallway\n- [ ] **Milk**", words: { $0.replacingOccurrences(of: "*", with: "") }) == "Hallway\n- [x] **Milk**")
         print("formatted item ok")
+        precondition(Pin.readsFromRight("- [x] حليب iPhone") == true && Pin.readsFromRight("2) حليب") == true && Pin.readsFromRight("iPhone حليب") == false)
+        precondition(Pin.readsFromRight("- [x] Milk") == false && Pin.readsFromRight("- [x] 20%") == nil && Pin.readsFromRight("") == nil && Pin.readsFromRight("\u{FEE1}") == true)
+        precondition(Pin.rowsFromRight(Pin.lines("Trip\nرحلة\n\n- [ ] 20\nMilk\n5")) == [1, 2, 3]); print("right-to-left ok")
         print("ALL PASSED")
     }
 }

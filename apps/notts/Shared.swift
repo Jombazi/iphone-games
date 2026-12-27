@@ -165,6 +165,25 @@ enum Pin {
         }
     }
 
+    /// Whether a line reads from the right, as Arabic and Hebrew do. Its first letter decides; nil without letters.
+    static func readsFromRight(_ line: String) -> Bool? {
+        let text = item(line)?.text ?? line   // the x of a ticked box is no letter of the line
+        guard let letter = text.unicodeScalars.first(where: { $0.properties.isAlphabetic }) else { return nil }
+        return [0x590...0x8FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF].contains { $0.contains(letter.value) }
+    }
+    /// The rows that read from the right. A row without letters follows the one above.
+    static func rowsFromRight(_ rows: [Row]) -> Set<Int> {
+        var found = Set<Int>(), right = false
+        for row in rows {
+            switch row.line {
+            case .text(let value), .item(let value, _): right = readsFromRight(value) ?? right
+            case .gap: break
+            }
+            if right { found.insert(row.index) }
+        }
+        return found
+    }
+
     /// One-line name for a note (accessibility labels and the compact Dynamic Island).
     static func label(_ text: String) -> String {
         for row in lines(text) {
@@ -566,16 +585,22 @@ struct NoteLines: View {
     var body: some View {
         let all = Pin.lines(text)
         let shown = limit.map { Array(all.prefix($0)) } ?? all
+        let fromRight = Pin.rowsFromRight(shown)
         VStack(alignment: centered ? .center : .leading, spacing: points * 0.22) {
             ForEach(shown, id: \.index) { entry in
-                switch entry.line {
-                case .gap:
-                    Color.clear.frame(height: points * 0.4)
-                case .text(let value):
-                    Text(value).font(.system(size: points, weight: .semibold))
-                case .item(let value, let done):
-                    item(Text(value).font(.system(size: points, weight: .semibold)), value: value, done: done, line: entry.index)
+                Group {
+                    switch entry.line {
+                    case .gap:
+                        Color.clear.frame(height: points * 0.4)
+                    case .text(let value):
+                        Text(value).font(.system(size: points, weight: .semibold))
+                    case .item(let value, let done):
+                        item(Text(value).font(.system(size: points, weight: .semibold)), value: value, done: done, line: entry.index)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+                // Moves the box to the right as well.
+                .environment(\.layoutDirection, fromRight.contains(entry.index) ? .rightToLeft : .leftToRight)
             }
         }
         .multilineTextAlignment(centered ? .center : .leading)
@@ -625,8 +650,27 @@ struct FittedNote: View {
     }
 }
 
+/// The ribbon from the app icon.
+struct Ribbon: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: rect.origin)
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.width * 0.32))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.closeSubpath()
+        }
+    }
+    static func fill(onLight: Bool = false) -> LinearGradient {
+        LinearGradient(colors: onLight ? [Color(red: 0.46, green: 0.23, blue: 0.74), Color(red: 0.33, green: 0.14, blue: 0.57)]
+                                       : [Color(red: 0.84, green: 0.69, blue: 0.99), Color(red: 0.66, green: 0.46, blue: 0.89)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+}
+
 /// The Lock Screen card, also used for the preview in Settings.
-/// The pin sits in a fixed spot on the left, outside the text, so centred text stays centred.
+/// The ribbon hangs in a fixed spot on the left, outside the text, so centred text stays centred.
 struct PinCard: View {
     let text: String
     let size: CardSize
@@ -652,12 +696,9 @@ struct PinCard: View {
         .padding(.leading, 34)
         .padding(.trailing, image != nil ? 14 : (centered ? 34 : 16))
         .overlay(alignment: .topLeading) {
-            Image(systemName: "pin.fill")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundColor(theme.pin)
-                .rotationEffect(.degrees(30))
-                .padding(.leading, 13)
-                .padding(.top, 17)
+            Ribbon().fill(Ribbon.fill(onLight: theme.darkText))
+                .frame(width: 12, height: 30)
+                .padding(.leading, 15)
                 .accessibilityHidden(true)
         }
         .background(theme.fill)

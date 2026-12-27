@@ -94,6 +94,7 @@ import Security
                 try await store.save(VaultNote(path: "Obsidian/Router.md", text: "---\njoplin_id: \"1\"\ntags:\n  - FAV\n---\n\nHallway **shelf**\n- [ ] ~~Old~~ password"))
                 try await store.save(VaultNote(path: "Obsidian/Door.md", text: "![[Door.png]]\nFront door"))
                 try await store.save(VaultNote(path: "Obsidian/Empty.md", text: ""))
+                try await store.save(VaultNote(path: "Obsidian/رحلة.md", text: "- [ ] جواز السفر\n- [x] شاحن iPhone\n1. الخروج الساعة 7 صباحا ثم الاتصال بالفندق قبل الوصول بوقت كاف\n> مهم\n- Milk 2%\n- حليب 2%\n2026\nBring the map"))
                 notes = try await store.notes()
             } catch { self.error = error.localizedDescription }
         }
@@ -801,8 +802,7 @@ struct LibraryScreen: View, Equatable {
     }
     /// Arabic and Hebrew lines start at the right.
     private func side(_ text: String) -> Alignment {
-        guard let letter = text.unicodeScalars.first(where: { $0.properties.isAlphabetic }) else { return .leading }
-        return (0x590...0x8FF).contains(letter.value) ? .trailing : .leading
+        Pin.readsFromRight(text) == true ? .trailing : .leading
     }
 }
 
