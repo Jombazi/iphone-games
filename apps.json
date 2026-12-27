@@ -212,11 +212,20 @@
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "4.2",
-      "versionDate": "2026-12-27",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-6/notts-v4.2.ipa",
-      "size": 1544903,
+      "version": "4.3",
+      "versionDate": "2026-12-28",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-7/notts-v4.3.ipa",
+      "size": 1554824,
       "versions": [
+        {
+          "version": "4.3",
+          "buildVersion": "7",
+          "date": "2026-12-28",
+          "localizedDescription": "Deleting, renaming and moving a note sync after about 2 seconds, like typing. Unsent changes are uploaded when you leave the app, in the time iOS allows. Pulling down on the notes list syncs, and can be turned off in Settings, Vault.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-7/notts-v4.3.ipa",
+          "size": 1554824,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "4.2",
           "buildVersion": "6",
