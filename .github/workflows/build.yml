@@ -50,6 +50,16 @@ jobs:
             "$RUNNER_TEMP/tests"
           fi
           bash scripts/build.sh unsigned "$APP_SLUG"
+      - name: Capture Notts simulator screens
+        if: ${{ inputs.app == 'notts' && inputs.validate_only }}
+        run: bash .github/ci/notts-sim.sh notts shots 'start|' 'editor|-demo' 'settings|-demoSettings'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ inputs.app == 'notts' && inputs.validate_only }}
+        with:
+          name: notts-validation
+          path: |
+            dist/*.ipa
+            shots/*.png
       - name: Publish the unsigned app
         if: ${{ !inputs.validate_only }}
         env:
