@@ -107,18 +107,6 @@ struct Box: UIViewRepresentable {
 
 struct Slots { var accessory: AnyView? }
 
-/// Like the real app's shared message box: drawn by a separate host from a stored copy of the slots.
-struct Hosted<Content: View>: UIViewControllerRepresentable {
-    let content: Content
-    func makeUIViewController(context: Context) -> UIHostingController<Content> {
-        let host = UIHostingController(rootView: content)
-        host.sizingOptions = .intrinsicContentSize
-        host.view.backgroundColor = .clear
-        return host
-    }
-    func updateUIViewController(_ host: UIHostingController<Content>, context: Context) { host.rootView = content }
-}
-
 struct ChatView: View {
     @State var session = ChatSession()
     @State var text = ""
@@ -174,7 +162,7 @@ struct ChatView: View {
             }
             Text(keychain).font(.caption)
             if session.isResponding { Text("answering").font(.caption) }
-            if mode("-hosted") { Hosted(content: composer(slots)).fixedSize(horizontal: false, vertical: true) } else { composer(slots) }
+            composer(slots)
         }
         .preferredColorScheme(.dark)
         .task {

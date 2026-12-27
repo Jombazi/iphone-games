@@ -209,7 +209,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
                 let now = ChatState(session)
                 return now.busy || now.ended != last?.ended
             }
-            guard sent else {
+            guard sent else { // no message box to put it in
                 handledTurn = nil
                 let now = ChatState(session)
                 if now.id == id, !now.busy, latestTurn == turn { show(shown) }
@@ -259,7 +259,8 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         box.delegate?.textViewDidChange?(box)
     }
 
-    /// Sends through the app's own message box. If the app does not take it, the text stays in the box.
+    /// Sends through the app's own message box. An app that is still reconnecting takes it seconds later, so the
+    /// text then stays in the box and the reply counts as used. False only when there is no message box.
     static func send(_ text: String, accepted: () -> Bool) async -> Bool {
         guard let box = box() else { return false }
         let draft = box.text ?? ""
@@ -282,7 +283,7 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
         }
         if !draft.isEmpty { fill(box, draft + "\n" + text) }
         box.becomeFirstResponder()
-        return false
+        return true
     }
 
     /// The on-screen Send button, found the way VoiceOver finds it.

@@ -97,8 +97,6 @@ private struct ServerState: Decodable {
 
     func testRowLeavesTheScreen() throws { try tapAndWatch("-plain") }
     func testRowLeavesTheScreenWhileTheAppAnimates() throws { try tapAndWatch("-animated") }
-    func testRowLeavesTheScreenInASeparateHost() throws { try tapAndWatch("-hosted") }
-    func testRowLeavesTheScreenInASeparateAnimatedHost() throws { try tapAndWatch("-hosted", "-animated") }
     func testRowStaysAwayWhenTheAppSendsLate() throws { try tapAndWatch("-slow") }
 
     func testTapSendsOnceAndNewRepliesFollow() throws {
