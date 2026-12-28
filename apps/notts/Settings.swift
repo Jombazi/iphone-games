@@ -50,7 +50,7 @@ struct Prefs: DynamicProperty {
     @AppStorage("listPreviewLines") var previewLines = 1
     @AppStorage("listDates") var dates = true
     @AppStorage("listReversed") var reversed = false
-    @AppStorage("listFavorites") var favorites = true
+    @AppStorage("listFavorites") var bookmarks = true
     @AppStorage("listHidden") var hiddenFolders = ""          // one per line
 
     @AppStorage("photoSize") var photoSize = PhotoSize.original
@@ -379,7 +379,7 @@ private struct ListSettings: View {
                 }
                 Toggle("Reverse order", isOn: prefs.$reversed)
                 Toggle("Group by folder", isOn: prefs.$folders)
-                Toggle("Favorites at the top", isOn: prefs.$favorites)
+                Toggle("Bookmarks at the top", isOn: prefs.$bookmarks)
             }
             Section {
                 Picker("Preview", selection: prefs.$previewLines) {

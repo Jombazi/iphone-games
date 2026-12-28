@@ -37,7 +37,10 @@ import Security
     private var summaries: [UUID: (note: VaultNote, summary: NoteNaming.Summary)] = [:]
     @Published var error: String?
     @Published var settingsOpen = ProcessInfo.processInfo.arguments.contains("-demoSettings")
-    @Published var favorites = UserDefaults.standard.stringArray(forKey: "favorites") ?? []
+    /// Paths, in the order of the list. The Windows app also bookmarks other files; they are kept but not listed.
+    @Published var bookmarks = UserDefaults.standard.stringArray(forKey: "favorites") ?? []
+    /// The bookmarks as this iPhone and the server last agreed on them.
+    private var syncedBookmarks = UserDefaults.standard.stringArray(forKey: "bookmarksSynced")
     @Published var folders: [String] = []
     /// Where the open, still empty note will go.
     @Published var newFolder = NotesModel.defaultFolder
@@ -59,21 +62,20 @@ import Security
     @Published private(set) var syncProblem: String?
     @Published private(set) var lastSync = UserDefaults.standard.object(forKey: "lastSync") as? Date
     private var syncAgain = false
-    /// Notes deleted, renamed or moved so far. Each one is followed by a sync.
+    /// Notes deleted, renamed, moved or bookmarked so far. Each one is followed by a sync.
     @Published private(set) var changes = 0
     /// Nobody types while the app is away, so a sync then takes the open note too.
     private var away = false
     private var revision = 0
     private var lastEditAt: Date?
     private var savedPassword = ""
-    private var bookmarkImported = UserDefaults.standard.bool(forKey: "bookmarksImported")
     private let demo = ProcessInfo.processInfo.arguments.contains("-demo")
 
     init() {
         #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-nottsUITests") {
             store = VaultStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-            favorites = []; endpoint = ""; username = ""
+            bookmarks = []; syncedBookmarks = nil; endpoint = ""; username = ""
             Prefs.reset()
             UserDefaults.standard.removeObject(forKey: "sourceMode")
             #if NOTTS_TESTS
@@ -95,7 +97,7 @@ import Security
         if demo {
             let sample = VaultNote(path: "Projects/Welcome.md", text: "Notts\n- [ ] First task\n- [x] Completed task")
             notes = [sample, VaultNote(path: "Ideas/Ideas.md", text: "Ideas")]
-            selected = sample.id; text = sample.text; favorites = [sample.path]
+            selected = sample.id; text = sample.text; bookmarks = [sample.path]
         }
     }
     #if targetEnvironment(simulator)
@@ -145,12 +147,14 @@ import Security
             }
         } catch { self.error = error.localizedDescription }
     }
-    /// Favorites are kept by path, so they follow notes that got another name or folder.
+    /// Bookmarks are kept by path, so they follow notes that got another name or folder.
     private func show(_ loaded: [VaultNote]) {
         let old = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0.path) })
+        let paths = Set(loaded.map(\.path))
         var renamed: [String: String] = [:]
-        for note in loaded { if let path = old[note.id], path != note.path { renamed[path] = note.path } }
-        if !renamed.isEmpty { favorites = favorites.map { renamed[$0] ?? $0 }; persistFavorites() }
+        // A copy made because of a conflict leaves the bookmark to the note that kept the name.
+        for note in loaded { if let path = old[note.id], path != note.path, !paths.contains(path) { renamed[path] = note.path } }
+        if !renamed.isEmpty { bookmarks = bookmarks.map { renamed[$0] ?? $0 }; persistBookmarks() }
         notes = loaded
         // The open note's title is its file name: a new name goes on its first line.
         if let old = frame.name, let note = loaded.first(where: { $0.id == selected }), let new = NoteFrame.fileName(note), new != old {
@@ -215,23 +219,37 @@ import Security
     func folderChoices(including folder: String) -> [String] {
         [""] + (folder.isEmpty || folders.contains(folder) ? folders : folders + [folder])
     }
-    func favorite(_ note: VaultNote) {
-        if let i = favorites.firstIndex(of: note.path) { favorites.remove(at: i) } else { favorites.append(note.path) }
-        persistFavorites()
+    func bookmark(_ note: VaultNote) {
+        if let i = bookmarks.firstIndex(of: note.path) { bookmarks.remove(at: i) } else { bookmarks.append(note.path) }
+        persistBookmarks(); changes += 1
     }
-    func moveFavorites(_ from: IndexSet, _ to: Int, visible: [String]) {
+    func moveBookmarks(_ from: IndexSet, _ to: Int, visible: [String]) {
         var ordered = visible; ordered.move(fromOffsets: from, toOffset: to)
         var iterator = ordered.makeIterator()
-        favorites = favorites.map { visible.contains($0) ? (iterator.next() ?? $0) : $0 }
-        persistFavorites()
+        bookmarks = bookmarks.map { visible.contains($0) ? (iterator.next() ?? $0) : $0 }
+        persistBookmarks(); changes += 1
     }
-    func persistFavorites() { UserDefaults.standard.set(favorites, forKey: "favorites") }
+    private func persistBookmarks() {
+        UserDefaults.standard.set(bookmarks, forKey: "favorites")
+        UserDefaults.standard.set(syncedBookmarks, forKey: "bookmarksSynced")
+    }
+    /// Runs after the notes, so that the server has the files the bookmarks name.
+    private func syncBookmarks(_ config: VaultConfig, cellular: Bool) async throws {
+        let device = UserDefaults.standard.string(forKey: "bookmarksDevice") ?? UUID().uuidString, before = bookmarks
+        UserDefaults.standard.set(device, forKey: "bookmarksDevice")
+        guard let result = try await store.syncBookmarks(before, since: syncedBookmarks, config: config, password: password, cellular: cellular, device: device) else { return }
+        // What was changed here meanwhile stays, and goes with the next sync.
+        let all = Bookmarks.merge(bookmarks, result.all, since: before)
+        guard all != bookmarks || result.synced != syncedBookmarks else { return }
+        bookmarks = all; syncedBookmarks = result.synced
+        persistBookmarks()
+    }
     func rename(_ note: VaultNote, path: String) { change { try await $0.rename(id: note.id, path: path) } }
     func move(_ note: VaultNote, to folder: String) { change { try await $0.move(id: note.id, to: folder) } }
     func remove(_ note: VaultNote) {
         change { [self] store in
             try await store.remove(note.id)
-            favorites.removeAll { $0 == note.path }; persistFavorites()
+            bookmarks.removeAll { $0 == note.path }; persistBookmarks()
             if selected == note.id { newNote() }
         }
     }
@@ -258,18 +276,16 @@ import Security
         guard let url = URL(string: endpoint), url.scheme?.lowercased() == "https", url.host != nil, !username.isEmpty else { return nil }
         return VaultConfig(baseURL: url, username: username)
     }
-    func importBookmarksOnce() async {
-        guard !bookmarkImported, let config, !password.isEmpty, !demo else { return }
-        do {
-            for path in try await store.bookmarks(config: config, password: password) where !favorites.contains(path) { favorites.append(path) }
-            persistFavorites(); bookmarkImported = true; UserDefaults.standard.set(true, forKey: "bookmarksImported")
-        } catch { self.error = error.localizedDescription }
-    }
     /// The vault address changed: new notes keep going to the same folder, and a note out of reach is closed.
     private func moved(_ move: VaultMove) async {
         let folder = move.folder(newFolder) ?? ""
         UserDefaults.standard.set(move.folder(Self.defaultFolder) ?? "", forKey: "newNoteFolder")
         newFolder = folder
+        // The new address has a list of its own. Bookmarks of notes that stay here are added to it.
+        let staying = Set(notes.map(\.path).filter { move.file($0) != nil })
+        bookmarks.removeAll { !staying.contains($0) }
+        syncedBookmarks = nil
+        persistBookmarks()
         await reload()
         if let selected, !notes.contains(where: { $0.id == selected }) { newNote() }
     }
@@ -293,8 +309,9 @@ import Security
                 if let move = try await store.follow(config, password: password, cellular: cellular) { await moved(move) }
                 try await store.sync(config: config, password: password, excludingCaptureIDs: excluded, cellular: cellular)
                 lastSync = Date(); UserDefaults.standard.set(lastSync, forKey: "lastSync")
-                syncProblem = nil
                 await reload()
+                try await syncBookmarks(config, cellular: cellular)
+                syncProblem = nil
             } catch VaultError.conflict where !retried {
                 // The note changed on the server in this very moment. Another round keeps both texts.
                 retried = true; syncAgain = true
@@ -316,6 +333,10 @@ import Security
         }.value
     }
     private func synced() async { while syncing { try? await Task.sleep(for: .milliseconds(100)) } }
+    private func unsent() async -> Bool {
+        if let syncedBookmarks, bookmarks != syncedBookmarks { return true }
+        return (try? await store.hasUnsent()) == true
+    }
     func returned() { away = false }
     /// Uploads what is left in the time iOS allows after the app is closed. The rest goes with the next sync.
     func leave() {
@@ -325,7 +346,7 @@ import Security
             await carryTicks()
             let automatic = (UserDefaults.standard.object(forKey: "syncSeconds") as? Double ?? 30) > 0
             // Never send the login to an address that is still being typed.
-            if automatic, !settingsOpen, (try? await store.hasUnsent()) == true { await sync() }
+            if automatic, !settingsOpen, await unsent() { await sync() }
             await synced()
             time.end()
         }
@@ -533,9 +554,9 @@ struct EditorScreen: View {
     }
     @ViewBuilder private var noteMenu: some View {
         if let note = current {
-            let favorite = model.favorites.contains(note.path), pinned = live.activeIDs.contains(note.id.uuidString)
+            let marked = model.bookmarks.contains(note.path), pinned = live.activeIDs.contains(note.id.uuidString)
             ControlGroup {
-                Button { model.favorite(note) } label: { Label(favorite ? "Unfavorite" : "Favorite", systemImage: favorite ? "star.slash" : "star") }
+                Button { model.bookmark(note) } label: { Label(marked ? "Remove bookmark" : "Add bookmark", systemImage: marked ? "bookmark.slash" : "bookmark") }
                 Button { togglePin(note) } label: { Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") }
                 Button { rename(note) } label: { Label("File name", systemImage: "pencil") }
             }
@@ -652,7 +673,7 @@ struct EditorScreen: View {
         guard !model.settingsOpen else { return }
         if prefs.syncSeconds > 0 {
             // On its own, so typing or leaving the app doesn't break it off halfway.
-            await Task { await model.importBookmarksOnce(); await model.sync() }.value
+            await Task { await model.sync() }.value
         }
         for note in model.notes where live.activeIDs.contains(note.id.uuidString) { await live.refresh(note) }
         await loadInlineImages()
@@ -722,10 +743,10 @@ struct LibraryScreen: View, Equatable {
     @FocusState private var searchFocused: Bool
 
     private struct NoteGroup: Identifiable { let id: String; let title: String; let notes: [VaultNote] }
-    private var favorites: [VaultNote] {
-        model.favorites.compactMap { path in model.notes.first { $0.path == path } }
+    private var bookmarks: [VaultNote] {
+        model.bookmarks.compactMap { path in model.notes.first { $0.path == path } }
     }
-    /// A folder always lists every note in it. Favorites are a second way to reach a note, never a place it moves to.
+    /// A folder always lists every note in it. Bookmarks are a second way to reach a note, never a place it moves to.
     private var groups: [NoteGroup] {
         let listed = prefs.listed(model.notes)
         guard prefs.folders else { return [NoteGroup(id: "/", title: "Notes", notes: sorted(listed))] }
@@ -771,7 +792,7 @@ struct LibraryScreen: View, Equatable {
             }
             .navigationTitle("Notes")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { if favorites.count > 1 { EditButton() } }
+                ToolbarItem(placement: .topBarLeading) { if bookmarks.count > 1 { EditButton() } }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if editMode == .inactive {
                         Button { searching.toggle(); search = "" } label: { Image(systemName: searching ? "xmark" : "magnifyingglass") }
@@ -798,15 +819,15 @@ struct LibraryScreen: View, Equatable {
         .onChange(of: visible) { if !visible { searching = false; search = ""; editMode = .inactive } }
     }
     @ViewBuilder private var sections: some View {
-        let favorites = prefs.favorites ? favorites : [], groups = groups.filter { !$0.notes.isEmpty }
+        let bookmarks = prefs.bookmarks ? bookmarks : [], groups = groups.filter { !$0.notes.isEmpty }
         // A lone "Notes" heading would only repeat the screen title.
-        let headed = !favorites.isEmpty || groups.count > 1 || groups.first?.id != "/"
-        if !favorites.isEmpty {
+        let headed = !bookmarks.isEmpty || groups.count > 1 || groups.first?.id != "/"
+        if !bookmarks.isEmpty {
             Section {
-                if !collapsed.contains("Favorites") {
-                    ForEach(favorites) { row($0) }.onMove { model.moveFavorites($0, $1, visible: favorites.map(\.path)) }
+                if !collapsed.contains("Bookmarks") {
+                    ForEach(bookmarks) { row($0) }.onMove { model.moveBookmarks($0, $1, visible: bookmarks.map(\.path)) }
                 }
-            } header: { header("Favorites", id: "Favorites") }
+            } header: { header("Bookmarks", id: "Bookmarks") }
         }
         ForEach(groups) { group in
             Section {
@@ -832,7 +853,7 @@ struct LibraryScreen: View, Equatable {
     }
     /// Uses the full width: the panel enters right edge first, so a row with only left-hand text slides in looking empty.
     private func row(_ note: VaultNote) -> some View {
-        let favorite = model.favorites.contains(note.path), pin = pinned.contains(note.id.uuidString)
+        let marked = model.bookmarks.contains(note.path), pin = pinned.contains(note.id.uuidString)
         let summary = model.summary(note), title = summary.title, preview = prefs.previewLines > 0 ? summary.preview : ""
         return Button { open(note) } label: {
             VStack(spacing: 3) {
@@ -840,7 +861,7 @@ struct LibraryScreen: View, Equatable {
                     Text(title).font(.headline).lineLimit(1).frame(maxWidth: .infinity, alignment: side(title))
                     Group {
                         if pin { Image(systemName: "pin.fill").foregroundStyle(Color(Theme.flagged)).accessibilityLabel("Pinned") }
-                        if favorite { Image(systemName: "star.fill").foregroundStyle(Color(Theme.tintYellow)).accessibilityLabel("Favorite") }
+                        if marked { Image(systemName: "bookmark.fill").foregroundStyle(Color(Theme.tintYellow)).accessibilityLabel("Bookmarked") }
                         if prefs.dates, let date = note.modified { Text(NoteNaming.when(date)).foregroundStyle(Color(Theme.caption)).fixedSize() }
                     }
                     .font(.subheadline)
@@ -857,7 +878,7 @@ struct LibraryScreen: View, Equatable {
         .listRowBackground(Color(Theme.textBackground)).listRowSeparatorTint(Color(Theme.border))
         .contextMenu {
             Button { togglePin(note) } label: { Label(pin ? "Unpin" : "Pin", systemImage: pin ? "pin.slash" : "pin") }
-            Button { model.favorite(note) } label: { Label(favorite ? "Unfavorite" : "Favorite", systemImage: favorite ? "star.slash" : "star") }
+            Button { model.bookmark(note) } label: { Label(marked ? "Remove bookmark" : "Add bookmark", systemImage: marked ? "bookmark.slash" : "bookmark") }
             Button { move(note) } label: { Label("Move", systemImage: "folder") }
             Button { rename(note) } label: { Label("File name", systemImage: "pencil") }
             Button(role: .destructive) { delete(note) } label: { Label("Delete", systemImage: "trash") }

@@ -1,0 +1,111 @@
+{
+  "format": "plainva-profile",
+  "version": 2,
+  "capabilities": {
+    "version": 1,
+    "accountProjection": "canonical-logical-v1",
+    "oauthBoundary": "installation-local-v1"
+  },
+  "rev": 0,
+  "updatedAt": "2026-12-28T02:17:02.019Z",
+  "deviceId": "pc-1",
+  "values": {
+    "attachmentFolder": "_attachments",
+    "bookmarkFolders": [
+      "Work"
+    ],
+    "bookmarks": [
+      "Milk.md",
+      "_attachments/Door.png",
+      "Work/رحلة.md"
+    ],
+    "dailyNotesFormat": "YYYY/MM-DD",
+    "dayEndsAt": 90,
+    "folderTemplates": [
+      {
+        "folder": "Work",
+        "template": "Templates/Ünï \"x\".md"
+      }
+    ],
+    "futureSetting": {
+      "big": 1766880000000,
+      "none": null,
+      "on": false,
+      "ratio": 0.1
+    },
+    "mailRemoteImages": true,
+    "weekStart": "monday"
+  },
+  "entries": {
+    "attachmentFolder": {
+      "value": "_attachments",
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    },
+    "bookmarkFolders": {
+      "value": [
+        "Work"
+      ],
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    },
+    "bookmarks": {
+      "value": [
+        "Milk.md",
+        "_attachments/Door.png",
+        "Work/رحلة.md"
+      ],
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    },
+    "dailyNotesFormat": {
+      "value": "YYYY/MM-DD",
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    },
+    "dayEndsAt": {
+      "value": 90,
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    },
+    "folderTemplates": {
+      "value": [
+        {
+          "folder": "Work",
+          "template": "Templates/Ünï \"x\".md"
+        }
+      ],
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    },
+    "futureSetting": {
+      "value": {
+        "big": 1766880000000,
+        "none": null,
+        "on": false,
+        "ratio": 0.1
+      },
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    },
+    "mailRemoteImages": {
+      "value": true,
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    },
+    "weekStart": {
+      "value": "monday",
+      "rev": 0,
+      "updatedAt": "2026-12-28T02:17:02.019Z",
+      "deviceId": "pc-1"
+    }
+  }
+}

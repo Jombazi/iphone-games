@@ -5,8 +5,10 @@ import Foundation
 final class FakeServer: URLProtocol {
     static var files: [String: (data: Data, version: Int)] = [:]
     static var uploads = 0
+    /// Written by someone else right before the next upload arrives.
+    static var late: (path: String, text: String)?
     private static let lock = NSLock()
-    static func reset(_ texts: [String: String]) { lock.lock(); files = texts.mapValues { (Data($0.utf8), 1) }; uploads = 0; lock.unlock() }
+    static func reset(_ texts: [String: String]) { lock.lock(); files = texts.mapValues { (Data($0.utf8), 1) }; uploads = 0; late = nil; lock.unlock() }
     static func change(_ path: String, _ text: String) { lock.lock(); files[path] = (Data(text.utf8), (files[path]?.version ?? 0) + 1); lock.unlock() }
     static var texts: [String: String] { lock.lock(); defer { lock.unlock() }; return files.mapValues { String(decoding: $0.data, as: UTF8.self) } }
 
@@ -36,6 +38,9 @@ final class FakeServer: URLProtocol {
         var path = String(request.url!.path.dropFirst("/vault".count))
         while path.hasPrefix("/") { path.removeFirst() }
         while path.hasSuffix("/") { path.removeLast() }
+        if request.httpMethod == "PUT", let late = Self.late {
+            Self.files[late.path] = (Data(late.text.utf8), (Self.files[late.path]?.version ?? 0) + 1); Self.late = nil
+        }
         let file = Self.files[path], tag = file.map { "\"v\($0.version)\"" }
         let match = request.value(forHTTPHeaderField: "If-Match")
         if let match, match != tag { return (412, [:], Data()) }
@@ -163,6 +168,92 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(Set(notes.map(\.path)), ["Work/a.md", "Other/b.md", "Workshop/c.md"])
         XCTAssertEqual(FakeServer.texts, expected)
         XCTAssertEqual(FakeServer.uploads, 2)
+    }
+    /// Settings as the Windows app itself wrote them.
+    private static let windows = #"""
+    {"format":"plainva-profile","version":2,"capabilities":{"version":1,"accountProjection":"canonical-logical-v1","oauthBoundary":"installation-local-v1"},"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1","values":{"bookmarkFolders":["Work"],"bookmarks":["Milk.md","_attachments/Door.png","Work/رحلة.md"],"folderTemplates":[{"folder":"Work","template":"Templates/Ünï \"x\".md"}],"futureSetting":{"big":1766880000000,"none":null,"on":false,"ratio":0.1}},"entries":{"bookmarkFolders":{"value":["Work"],"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1"},"bookmarks":{"value":["Milk.md","_attachments/Door.png","Work/رحلة.md"],"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1"},"folderTemplates":{"value":[{"folder":"Work","template":"Templates/Ünï \"x\".md"}],"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1"},"futureSetting":{"value":{"big":1766880000000,"none":null,"on":false,"ratio":0.1},"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1"}}}
+    """#
+    private func json(_ text: String) throws -> NSDictionary { try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? NSDictionary) }
+
+    func testBookmarksMerge() {
+        func merged(_ local: [String], _ remote: [String], _ synced: [String]?) -> [String] { Bookmarks.merge(local, remote, since: synced) }
+        XCTAssertEqual(merged(["a", "b"], ["c", "b"], nil), ["c", "b", "a"])        // the first time nothing is lost
+        XCTAssertEqual(merged(["a"], [], nil), ["a"])
+        XCTAssertEqual(merged(["a", "b"], ["b"], ["a", "b"]), ["b"])                // removed there
+        XCTAssertEqual(merged(["b"], ["a", "b"], ["a", "b"]), ["b"])                // removed here
+        XCTAssertEqual(merged([], ["a", "b"], ["a", "b"]), [])
+        XCTAssertEqual(merged(["b", "a"], ["a", "b"], ["a", "b"]), ["b", "a"])      // sorted here
+        XCTAssertEqual(merged(["a", "b"], ["b", "a"], ["a", "b"]), ["b", "a"])      // sorted there
+        XCTAssertEqual(merged(["b", "x"], ["a", "b", "y"], ["a", "b"]), ["b", "y", "x"])
+        XCTAssertEqual(merged(["new", "b"], ["b", "a"], ["a", "b"]), ["b", "new"])  // renamed here, sorted there
+    }
+    /// Everything else in the file of the Windows app stays as it was.
+    func testBookmarksChangeNothingElseInTheSettings() throws {
+        let old = try json(Self.windows), data = Data(Self.windows.utf8)
+        XCTAssertEqual(try Bookmarks.read(data), ["Milk.md", "_attachments/Door.png", "Work/رحلة.md"])
+        func check(_ new: Data, _ paths: [String], rev: Int) throws {
+            XCTAssertEqual(try Bookmarks.read(new), paths)
+            let all = try json(String(decoding: new, as: UTF8.self))
+            for part in ["values", "entries"] {
+                let before = NSMutableDictionary(dictionary: try XCTUnwrap(old[part] as? NSDictionary)), after = NSMutableDictionary(dictionary: try XCTUnwrap(all[part] as? NSDictionary))
+                before.removeObject(forKey: "bookmarks"); after.removeObject(forKey: "bookmarks")
+                XCTAssertEqual(before, after)
+            }
+            for key in ["format", "version", "capabilities"] { XCTAssertEqual(old[key] as? NSObject, all[key] as? NSObject) }
+            let entry = try XCTUnwrap((all["entries"] as? [String: Any])?["bookmarks"] as? [String: Any])
+            XCTAssertEqual(entry["rev"] as? Int, rev); XCTAssertEqual(all["rev"] as? Int, rev)
+            XCTAssertEqual(entry["deviceId"] as? String, "phone")
+            XCTAssertEqual(entry["updatedAt"] as? String, "2027-01-15T08:00:00.000Z")
+            XCTAssertEqual(entry["deleted"] as? Bool, paths.isEmpty ? true : nil)
+            XCTAssertEqual((all["values"] as? [String: Any])?["bookmarks"] as? [String], paths.isEmpty ? nil : paths)
+        }
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = try Bookmarks.write(["Work/رحلة.md", "A & B/\"c\".md"], into: data, device: "phone", at: date)
+        try check(first, ["Work/رحلة.md", "A & B/\"c\".md"], rev: 1)
+        try check(Bookmarks.write([], into: first, device: "phone", at: date), [], rev: 2)
+        for bad in ["", "{}", "[1]", Self.windows.replacingOccurrences(of: "plainva-profile", with: "other"), Self.windows.replacingOccurrences(of: "\"version\":2", with: "\"version\":3")] {
+            XCTAssertThrowsError(try Bookmarks.read(Data(bad.utf8)))
+            XCTAssertThrowsError(try Bookmarks.write(["a.md"], into: Data(bad.utf8), device: "phone"))
+        }
+    }
+    func testBookmarksGoBothWays() async throws {
+        let (store, _) = connected(["Milk.md": "Milk", "Old.md": "Old"])
+        try await store.sync(config: server, password: "test")
+        func sync(_ local: [String], _ synced: [String]?) async throws -> (all: [String], synced: [String])? {
+            try await store.syncBookmarks(local, since: synced, config: server, password: "test", device: "phone")
+        }
+        func onServer() throws -> [String] { try Bookmarks.read(Data(XCTUnwrap(FakeServer.texts[Bookmarks.file]).utf8)) }
+        // Without the file of the Windows app nothing is written.
+        var result = try await sync(["Old.md"], nil)
+        XCTAssertNil(result)
+        XCTAssertNil(FakeServer.texts[Bookmarks.file])
+        FakeServer.change(Bookmarks.file, Self.windows)
+        let windows = ["Milk.md", "_attachments/Door.png", "Work/رحلة.md"]
+        result = try await sync(["Old.md", "Milk.md"], nil)
+        XCTAssertEqual(result?.all, windows + ["Old.md"]); XCTAssertEqual(result?.synced, windows + ["Old.md"])
+        XCTAssertEqual(try onServer(), windows + ["Old.md"])
+        // The same on both sides: nothing to upload.
+        let uploads = FakeServer.uploads
+        result = try await sync(windows + ["Old.md"], windows + ["Old.md"])
+        XCTAssertEqual(result?.all, windows + ["Old.md"]); XCTAssertEqual(FakeServer.uploads, uploads)
+        // The Windows app changes the list between reading and writing: both changes stay.
+        let there = try Bookmarks.write(["Milk.md", "Old.md", "Theirs.md"], into: Data(XCTUnwrap(FakeServer.texts[Bookmarks.file]).utf8), device: "pc")
+        FakeServer.late = (Bookmarks.file, String(decoding: there, as: UTF8.self))
+        result = try await sync(windows, windows + ["Old.md"])
+        XCTAssertEqual(result?.all, ["Milk.md", "Theirs.md"]); XCTAssertEqual(try onServer(), ["Milk.md", "Theirs.md"])
+        // A new note has no name on the server yet. Its bookmark waits for it.
+        let id = UUID()
+        try await store.saveCapture(VaultNote(id: id, path: "\(id.uuidString).md", text: "Eggs"))
+        result = try await sync(["Milk.md", "Theirs.md", "\(id.uuidString).md"], ["Milk.md", "Theirs.md"])
+        XCTAssertEqual(result?.all, ["Milk.md", "Theirs.md", "\(id.uuidString).md"]); XCTAssertEqual(result?.synced, ["Milk.md", "Theirs.md"])
+        XCTAssertEqual(try onServer(), ["Milk.md", "Theirs.md"])
+        try await store.sync(config: server, password: "test")
+        result = try await sync(["Milk.md", "Theirs.md", "Eggs.md"], ["Milk.md", "Theirs.md"])
+        XCTAssertEqual(try onServer(), ["Milk.md", "Theirs.md", "Eggs.md"])
+        // A file nobody can read is left alone.
+        FakeServer.change(Bookmarks.file, "{ broken")
+        do { _ = try await sync([], ["Milk.md"]); XCTFail("read a broken file") } catch { }
+        XCTAssertEqual(FakeServer.texts[Bookmarks.file], "{ broken")
     }
     func testKnowsWhetherSomethingIsUnsent() async throws {
         let (store, _) = connected(["a.md": "a", "b.md": "b"])

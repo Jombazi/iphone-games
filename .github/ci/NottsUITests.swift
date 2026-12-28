@@ -173,7 +173,7 @@ final class NottsUITests: XCTestCase {
         page("Typing", [app.switches["Auto-correction"], app.switches["Predictive text"], app.switches["Hide keyboard when scrolling"]])
         page("Keyboard bar", [app.buttons["Add Italic"], app.buttons["Add Hide keyboard"]])
         page("New notes", [app.switches["Keyboard on new notes"]])
-        page("Notes list", [app.switches["Group by folder"], app.switches["Reverse order"], app.switches["Confirm before deleting"]])
+        page("Notes list", [app.switches["Bookmarks at the top"], app.switches["Group by folder"], app.switches["Reverse order"], app.switches["Confirm before deleting"]])
         page("Live card", [app.buttons["Larger text"], app.segmentedControls.buttons["Center"]])
         XCTAssertFalse(app.staticTexts["Theme"].exists)
         settings.buttons["Done"].tap()
@@ -454,6 +454,84 @@ final class NottsUITests: XCTestCase {
         waitForFiles(server, ["Work/Milk.md": "Milk", "Bread.md": "Fresh", "Work/Budget.md": "Budget"])
         XCTAssertFalse(app.alerts["Error"].exists)
     }
+    /// Bookmarks are the ones of the Windows app, in a settings file that its own code wrote.
+    @MainActor func testBookmarksAreSharedWithWindows() throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("windows-settings.json")
+        let path = ".plainva/sync/settings.json", trip = "Work/رحلة.md", door = "_attachments/Door.png"
+        let (app, server) = try launchOnServer(["Milk.md": "Milk", "Old.md": "Old", trip: "رحلة", door: "no picture", path: String(contentsOf: source, encoding: .utf8)])
+        let settings = server.appendingPathComponent(path)
+        func document() throws -> [String: Any] { try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any]) }
+        func bookmarks() -> [String]? { (try? document())?["values"].flatMap { ($0 as? [String: Any])?["bookmarks"] as? [String] } }
+        func wait(_ wanted: [String], line: UInt = #line) {
+            let end = Date().addingTimeInterval(20)
+            while bookmarks() != wanted, Date() < end { usleep(200_000) }
+            XCTAssertEqual(bookmarks(), wanted, line: line)
+        }
+        /// Kept with the results, to be read by the code of the Windows app.
+        func keep(_ name: String) throws { try Data(contentsOf: settings).write(to: URL(fileURLWithPath: "/tmp/notts-shots/settings-\(name).json")) }
+        func windowsSets(_ paths: [String]) throws {
+            var all = try document(), entries = try XCTUnwrap(all["entries"] as? [String: Any]), values = try XCTUnwrap(all["values"] as? [String: Any])
+            let rev = try XCTUnwrap(all["rev"] as? Int) + 1
+            entries["bookmarks"] = ["value": paths, "rev": rev, "updatedAt": "2027-01-01T00:00:00.000Z", "deviceId": "pc-1"] as [String: Any]
+            values["bookmarks"] = paths
+            all["entries"] = entries; all["values"] = values; all["rev"] = rev
+            try JSONSerialization.data(withJSONObject: all).write(to: settings)
+        }
+        func waitForRows(_ note: String, _ count: Int, line: UInt = #line) {
+            let end = Date().addingTimeInterval(15)
+            while rows(app, note).count != count, Date() < end { usleep(200_000) }
+            XCTAssertEqual(rows(app, note).count, count, note, line: line)
+        }
+        func pick(_ note: String, _ action: String) {
+            row(app, note).press(forDuration: 1.2)
+            XCTAssertTrue(app.buttons[action].firstMatch.waitForExistence(timeout: 5), action)
+            sleep(1); touch(app.buttons[action].firstMatch); sleep(1)
+        }
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(app.buttons["Bookmarks"].waitForExistence(timeout: 15))
+        waitForRows("Milk", 2); waitForRows("رحلة", 2); waitForRows("Old", 1)
+        sleep(1); shot("bookmarks-from-windows")
+        // Added here. The picture stays in the list although it is no note.
+        pick("Old", "Add bookmark")
+        wait(["Milk.md", door, trip, "Old.md"])
+        waitForRows("Old", 2)
+        try keep("added")
+        // A renamed note keeps its bookmark, a deleted one loses it.
+        pick("Old", "File name")
+        let name = app.alerts["File name"].textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        sleep(1); name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "Bread.md")
+        app.alerts["File name"].buttons["Save"].tap()
+        wait(["Milk.md", door, trip, "Bread.md"])
+        // Sorted here.
+        app.navigationBars["Notes"].buttons["Edit"].tap(); sleep(1); shot("bookmarks-edit")
+        func grip(_ note: String, _ dy: CGFloat) -> XCUICoordinate {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 28, dy: row(app, note).frame.midY + dy))
+        }
+        grip("Bread", 0).press(forDuration: 0.8, thenDragTo: grip("Milk", -30))
+        sleep(1); app.navigationBars["Notes"].buttons["Done"].firstMatch.tap()
+        wait(["Bread.md", door, "Milk.md", trip])
+        pick("Milk", "Delete")
+        XCTAssertTrue(app.alerts["Delete note?"].waitForExistence(timeout: 5))
+        app.alerts["Delete note?"].buttons["Delete"].tap()
+        wait(["Bread.md", door, trip])
+        try keep("changed")
+        // Changed on Windows: another order, then one less.
+        try windowsSets([trip, door, "Bread.md"])
+        pullDown(app)
+        let end = Date().addingTimeInterval(15)
+        while row(app, "رحلة").frame.minY > row(app, "Bread").frame.minY, Date() < end { usleep(200_000) }
+        XCTAssertLessThan(row(app, "رحلة").frame.minY, row(app, "Bread").frame.minY)
+        try windowsSets([door, "Bread.md"])
+        sleep(1); pullDown(app)
+        waitForRows("رحلة", 1); waitForRows("Bread", 2)
+        XCTAssertEqual(bookmarks(), [door, "Bread.md"])
+        pick("Bread", "Remove bookmark")
+        wait([door])
+        XCTAssertTrue(app.buttons["Bookmarks"].waitForNonExistence(timeout: 5))
+        try keep("removed")
+        XCTAssertFalse(app.alerts["Error"].exists)
+    }
     /// With the setting off, pulling the list does nothing.
     @MainActor func testPullDownCanBeTurnedOff() throws {
         let (app, server) = try launchOnServer(["Milk.md": "Milk"], pull: false)
@@ -537,13 +615,13 @@ final class NottsUITests: XCTestCase {
         app.typeText("!")
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
         touch(app.buttons["More"].firstMatch)
-        XCTAssertTrue(app.buttons["Favorite"].firstMatch.waitForExistence(timeout: 5))
-        sleep(1); touch(app.buttons["Favorite"].firstMatch); sleep(1)
+        XCTAssertTrue(app.buttons["Add bookmark"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Add bookmark"].firstMatch); sleep(1)
         app.buttons["library.open"].tap()
-        XCTAssertTrue(app.buttons["Favorites"].waitForExistence(timeout: 5))
-        // Under Favorites and still in its folder.
+        XCTAssertTrue(app.buttons["Bookmarks"].waitForExistence(timeout: 5))
+        // Under Bookmarks and still in its folder.
         XCTAssertEqual(rows(app, "Travel notes").count, 2)
-        sleep(1); shot("favorite")
+        sleep(1); shot("bookmark")
         app.navigationBars["Notes"].buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
         func askToDelete() {
