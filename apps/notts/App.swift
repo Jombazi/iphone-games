@@ -788,11 +788,17 @@ struct LibraryScreen: View, Equatable {
                 }
                 .listStyle(.plain).themed()
                 .modifier(PullToSync(on: prefs.pullToSync, model: model))
+                .environment(\.editMode, $editMode)
                 .onChange(of: searching) { if searching { proxy.scrollTo("search", anchor: .top) } }
             }
             .navigationTitle("Notes")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { if bookmarks.count > 1 { EditButton() } }
+                // EditButton keeps its state to the list, so the bar would not know about it.
+                ToolbarItem(placement: .topBarLeading) {
+                    if bookmarks.count > 1 || editMode.isEditing {
+                        Button(editMode.isEditing ? "Done" : "Edit") { withAnimation { editMode = editMode.isEditing ? .inactive : .active } }
+                    }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if editMode == .inactive {
                         Button { searching.toggle(); search = "" } label: { Image(systemName: searching ? "xmark" : "magnifyingglass") }
@@ -814,7 +820,6 @@ struct LibraryScreen: View, Equatable {
             .toolbarBackground(.visible, for: .bottomBar)
         }
         .tint(Color(Theme.tint))
-        .environment(\.editMode, $editMode)
         .task(id: Query(text: search, notes: search.isEmpty ? [] : model.notes)) { await find() }
         .onChange(of: visible) { if !visible { searching = false; search = ""; editMode = .inactive } }
     }

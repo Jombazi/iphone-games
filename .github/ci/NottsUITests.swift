@@ -504,13 +504,20 @@ final class NottsUITests: XCTestCase {
         app.alerts["File name"].buttons["Save"].tap()
         wait(["Milk.md", door, trip, "Bread.md"])
         // Sorted here.
-        app.navigationBars["Notes"].buttons["Edit"].tap(); sleep(1); shot("bookmarks-edit")
+        let bar = app.navigationBars["Notes"]
+        bar.buttons["Edit"].tap(); sleep(1); shot("bookmarks-edit")
+        // One Done, and it ends the sorting instead of closing the list.
+        XCTAssertEqual(bar.buttons.matching(identifier: "Done").count, 1)
+        XCTAssertFalse(bar.buttons["Search"].exists)
         // The panel leaves the right edge of the screen free; the grips are inside it.
         func grip(_ note: String, _ dy: CGFloat) -> XCUICoordinate {
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 62, dy: row(app, note).frame.midY + dy))
         }
         grip("Bread", 0).press(forDuration: 0.8, thenDragTo: grip("Milk", -12))
-        sleep(1); app.navigationBars["Notes"].buttons["Done"].firstMatch.tap()
+        sleep(1); bar.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(bar.buttons["Edit"].waitForExistence(timeout: 5))
+        XCTAssertTrue(bar.buttons["Search"].exists)
+        XCTAssertEqual(bar.buttons.matching(identifier: "Done").count, 1)
         wait(["Bread.md", door, "Milk.md", trip])
         pick("Milk", "Delete")
         XCTAssertTrue(app.alerts["Delete note?"].waitForExistence(timeout: 5))
