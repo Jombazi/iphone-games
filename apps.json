@@ -208,15 +208,24 @@
       "bundleIdentifier": "com.jombazi.notts",
       "developerName": "Jombazi",
       "subtitle": "Markdown notes and Live Pins.",
-      "localizedDescription": "Capture Markdown notes, keep favorites, sync with a WebDAV vault, and pin notes as Live Activities.",
+      "localizedDescription": "Capture Markdown notes, keep bookmarks, sync with a WebDAV vault, and pin notes as Live Activities.",
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "4.3",
+      "version": "4.4",
       "versionDate": "2026-12-28",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-7/notts-v4.3.ipa",
-      "size": 1554824,
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-8/notts-v4.4.ipa",
+      "size": 1561831,
       "versions": [
+        {
+          "version": "4.4",
+          "buildVersion": "8",
+          "date": "2026-12-28",
+          "localizedDescription": "Favorites are now called Bookmarks and are shared with Notts for Windows through the vault: adding, removing and sorting them on one side shows on the other after both have synced. Folder bookmarks made on Windows are kept. The one-time import of Obsidian bookmarks is gone.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-8/notts-v4.4.ipa",
+          "size": 1561831,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "4.3",
           "buildVersion": "7",
