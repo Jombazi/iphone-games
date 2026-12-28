@@ -212,11 +212,20 @@
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "4.5",
+      "version": "4.6",
       "versionDate": "2026-12-28",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-9/notts-v4.5.ipa",
-      "size": 1595105,
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-10/notts-v4.6.ipa",
+      "size": 1596955,
       "versions": [
+        {
+          "version": "4.6",
+          "buildVersion": "10",
+          "date": "2026-12-28",
+          "localizedDescription": "Going on in a note right after it was uploaded no longer makes a conflict copy. The same fix covers bookmarks changed on the iPhone and notes deleted right after an edit.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-10/notts-v4.6.ipa",
+          "size": 1596955,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "4.5",
           "buildVersion": "9",
