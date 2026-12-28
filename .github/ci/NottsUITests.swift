@@ -642,6 +642,27 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
         XCTAssertFalse(app.alerts["Error"].exists)
     }
+    /// Going on in a note that was just uploaded is no conflict with the app's own upload.
+    @MainActor func testEditingAfterAnUploadMakesNoConflict() throws {
+        let (app, server) = try launchOnServer(["Milk.md": "Milk"])
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Milk").waitForExistence(timeout: 15))
+        sleep(1); row(app, "Milk").tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        let editor = app.textViews.firstMatch
+        tapBelowText(editor)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        var text = "Milk"
+        for more in [" and bread", " and eggs", " and tea"] {
+            editor.typeText(more); text += more
+            waitForFiles(server, ["Milk.md": text])
+        }
+        // The sync after the last upload changes nothing either.
+        sleep(5)
+        XCTAssertEqual(files(server), ["Milk.md": text])
+        XCTAssertEqual(editor.value as? String, text)
+        XCTAssertFalse(app.alerts["Error"].exists)
+    }
     /// Return after the title goes on in ordinary text, and joining the lines makes it title again.
     @MainActor func testTitleLineWhileTyping() throws {
         let (app, editor) = launch(typing: "Weekend")

@@ -111,6 +111,9 @@ enum AttachmentLookup {
     }
 }
 
+/// Cloudflare puts W/ before the tag of a file it compressed on the way. The server knows and lists the tag without it.
+private func plainTag(_ tag: String) -> String { tag.hasPrefix("W/") ? String(tag.dropFirst(2)) : tag }
+
 private struct NoteRecord: Codable {
     var note: VaultNote
     var etag: String?
@@ -139,6 +142,14 @@ private struct Journal: Codable {
     var inFlightNote: NoteRecord?
     var removedRemoteNotes: [VaultNote]?
     var folders: [String]?   // on the server at the last sync, so empty ones can be chosen too
+
+    /// Notts 4.5 and older saved tags as they arrived. An edit made before the next sync would become a conflict.
+    mutating func cleanTags() {
+        for i in notes.indices { notes[i].etag = notes[i].etag.map(plainTag) }
+        for i in attachments.indices { attachments[i].etag = attachments[i].etag.map(plainTag) }
+        for i in deletions.indices { deletions[i].etag = plainTag(deletions[i].etag) }
+        if var pending = inFlightNote { pending.etag = pending.etag.map(plainTag); inFlightNote = pending }
+    }
 }
 
 private func validPath(_ path: String, markdown: Bool = false) -> Bool {
@@ -164,10 +175,11 @@ actor VaultStore {
     private func load() throws -> Journal {
         if let journal = journal { return journal }
         let file = directory.appendingPathComponent("journal.json")
-        let result: Journal
+        var result = Journal()
         if FileManager.default.fileExists(atPath: file.path) {
             result = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file))
-        } else { result = Journal() }
+            result.cleanTags()
+        }
         journal = result
         return result
     }
@@ -810,6 +822,7 @@ final class DAVClient {
         guard let http = response as? HTTPURLResponse else { throw VaultError.invalidResponse }
         return (data, http)
     }
+    private func tag(_ response: HTTPURLResponse) -> String? { response.value(forHTTPHeaderField: "ETag").map(plainTag) }
     func get(_ path: String, etag: String) async throws -> Data {
         let (data, response) = try await request(url(path), method: "GET", headers: ["If-Match": etag])
         guard response.statusCode == 200 else { throw VaultError.http(response.statusCode) }
@@ -819,7 +832,7 @@ final class DAVClient {
         let (data, response) = try await request(url(Bookmarks.file), method: "GET", headers: ["Cache-Control": "no-cache"])
         if response.statusCode == 404 { return nil }
         guard response.statusCode == 200 else { throw VaultError.http(response.statusCode) }
-        guard let etag = response.value(forHTTPHeaderField: "ETag") else { throw VaultError.missingETag }
+        guard let etag = tag(response) else { throw VaultError.missingETag }
         return (data, etag)
     }
     func delete(_ path: String, etag: String) async throws -> Int {
@@ -846,12 +859,12 @@ final class DAVClient {
         let (body, response) = try await request(url(path), method: "GET", headers: ["Cache-Control": "no-cache"])
         if response.statusCode == 404 { return nil }
         guard response.statusCode == 200 else { throw VaultError.http(response.statusCode) }
-        return body == content ? response.value(forHTTPHeaderField: "ETag") : nil
+        return body == content ? tag(response) : nil
     }
     func put(_ path: String, data: Data, etag: String?) async throws -> (status: Int, etag: String?) {
         let headers = etag.map { ["If-Match": $0] } ?? ["If-None-Match": "*"]
         let (_, response) = try await request(url(path), method: "PUT", headers: headers, body: data)
-        return (response.statusCode, response.value(forHTTPHeaderField: "ETag"))
+        return (response.statusCode, tag(response))
     }
     func makeParents(_ path: String) async throws {
         let parts = path.split(separator: "/").dropLast()
@@ -926,7 +939,7 @@ final class DAVParser: NSObject, XMLParserDelegate {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch elementName {
         case "href": href = value
-        case "getetag": etag = value.isEmpty ? nil : value
+        case "getetag": etag = value.isEmpty ? nil : plainTag(value)
         case "getlastmodified": modified = Self.dates.date(from: value)
         case "status": if !value.contains(" 200 ") { bad = true }; status = value
         case "response":

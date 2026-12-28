@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 
 /// A small WebDAV server inside the app of the UI tests. Its files lie in a folder the tests can read and change.
+/// Like the real one behind Cloudflare it gives no tag after an upload, and puts W/ before the tag of a downloaded file.
 final class TestServer: URLProtocol {
     static let address = "https://example.invalid/vault"
     private static var root = URL(fileURLWithPath: "/")
@@ -64,12 +65,12 @@ final class TestServer: URLProtocol {
         switch request.httpMethod {
         case "GET", "HEAD":
             guard let file else { return (404, [:], Data()) }
-            return (200, ["ETag": tag(file)], request.httpMethod == "GET" ? file : Data())
+            return (200, ["ETag": "W/" + tag(file)], request.httpMethod == "GET" ? file : Data())
         case "PUT":
             if file != nil, request.value(forHTTPHeaderField: "If-None-Match") == "*" { return (412, [:], Data()) }
             let data = sent()
             guard (try? data.write(to: target)) != nil else { return (409, [:], Data()) }
-            return (201, ["ETag": tag(data)], Data())
+            return (201, [:], Data())
         case "DELETE":
             guard (try? FileManager.default.removeItem(at: target)) != nil else { return (404, [:], Data()) }
             return (204, [:], Data())

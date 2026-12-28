@@ -9,8 +9,10 @@ final class FakeServer: URLProtocol {
     static var late: (path: String, text: String)?
     /// Refuses to move and delete.
     static var broken = false
+    /// Like the real server behind Cloudflare: no tag after an upload, and W/ before the tag of a downloaded file.
+    static var cloudflare = false
     private static let lock = NSLock()
-    static func reset(_ texts: [String: String]) { lock.lock(); files = texts.mapValues { (Data($0.utf8), 1) }; uploads = 0; late = nil; broken = false; lock.unlock() }
+    static func reset(_ texts: [String: String]) { lock.lock(); files = texts.mapValues { (Data($0.utf8), 1) }; uploads = 0; late = nil; broken = false; cloudflare = false; lock.unlock() }
     static func change(_ path: String, _ text: String) { lock.lock(); files[path] = (Data(text.utf8), (files[path]?.version ?? 0) + 1); lock.unlock() }
     static var texts: [String: String] { lock.lock(); defer { lock.unlock() }; return files.mapValues { String(decoding: $0.data, as: UTF8.self) } }
 
@@ -49,12 +51,12 @@ final class FakeServer: URLProtocol {
         switch request.httpMethod {
         case "GET", "HEAD":
             guard let file, let tag else { return (404, [:], Data()) }
-            return (200, ["ETag": tag], request.httpMethod == "GET" ? file.data : Data())
+            return (200, ["ETag": Self.cloudflare ? "W/" + tag : tag], request.httpMethod == "GET" ? file.data : Data())
         case "PUT":
             if file != nil, request.value(forHTTPHeaderField: "If-None-Match") == "*" { return (412, [:], Data()) }
             let version = (file?.version ?? 0) + 1
             Self.files[path] = (sent(), version); Self.uploads += 1
-            return (201, ["ETag": "\"v\(version)\""], Data())
+            return (201, Self.cloudflare ? [:] : ["ETag": "\"v\(version)\""], Data())
         case "DELETE":
             if Self.broken { return (500, [:], Data()) }
             Self.files = Self.files.filter { $0.key != path && !$0.key.hasPrefix(path + "/") }
@@ -146,6 +148,50 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(texts, ["from the computer", "one from the iPhone"])
         XCTAssertEqual(FakeServer.texts.values.sorted(), texts)
         XCTAssertEqual(FakeServer.texts["a.md"], "from the computer")
+    }
+
+    /// The app's own upload is no change by someone else, however its tag comes back.
+    func testOwnUploadsMakeNoConflictBehindCloudflare() async throws {
+        let (store, _) = connected(["a.md": "one", Bookmarks.file: Self.windows])
+        FakeServer.cloudflare = true
+        func notes() -> [String: String] { FakeServer.texts.filter { $0.key.hasSuffix(".md") } }
+        try await store.sync(config: server, password: "test")
+        let id = try await store.notes()[0].id
+        for text in ["one two", "one two three", "one two three four"] {
+            try await store.saveEditedText(id: id, text: text)
+            try await store.sync(config: server, password: "test")
+            XCTAssertEqual(notes(), ["a.md": text])
+        }
+        // A real change by someone else still keeps both texts.
+        FakeServer.change("a.md", "from the computer")
+        try await store.saveEditedText(id: id, text: "from the iPhone")
+        try await store.sync(config: server, password: "test")
+        XCTAssertEqual(notes().values.sorted(), ["from the computer", "from the iPhone"])
+        XCTAssertEqual(notes()["a.md"], "from the computer")
+        // A note deleted right after its upload is deleted on the server too.
+        try await store.saveEditedText(id: id, text: "last words")
+        try await store.sync(config: server, password: "test")
+        try await store.remove(id)
+        try await store.sync(config: server, password: "test")
+        XCTAssertEqual(notes(), ["a.md": "from the computer"])
+        // Bookmarks are written with the tag they were read with.
+        let result = try await store.syncBookmarks(["a.md"], since: nil, config: server, password: "test", device: "phone")
+        XCTAssertEqual(result?.all.last, "a.md")
+        XCTAssertEqual(try Bookmarks.read(Data(XCTUnwrap(FakeServer.texts[Bookmarks.file]).utf8)).last, "a.md")
+    }
+    /// A tag that an older version saved with W/, and an edit before the first sync of this one.
+    func testTagsSavedByOlderVersionsMakeNoConflict() async throws {
+        let (first, dir) = connected(["a.md": "one"])
+        try await first.sync(config: server, password: "test")
+        let id = try await first.notes()[0].id
+        let file = dir.appendingPathComponent("journal.json"), saved = try String(contentsOf: file, encoding: .utf8)
+        let old = saved.replacingOccurrences(of: "\\\"v1\\\"", with: "W/\\\"v1\\\"")
+        XCTAssertNotEqual(old, saved)
+        try Data(old.utf8).write(to: file)
+        let store = VaultStore(directory: dir)
+        try await store.saveEditedText(id: id, text: "one two")
+        try await store.sync(config: server, password: "test")
+        XCTAssertEqual(FakeServer.texts, ["a.md": "one two"])
     }
 
     private func vault(_ folder: String, user: String = "test") -> VaultConfig {
