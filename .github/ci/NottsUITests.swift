@@ -563,6 +563,11 @@ final class NottsUITests: XCTestCase {
         row(app, "Budget").press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["Add bookmark"].firstMatch.waitForExistence(timeout: 5))
         sleep(1); touch(app.buttons["Add bookmark"].firstMatch); sleep(1)
+        // A tap still closes and opens the folder.
+        app.buttons["Home"].firstMatch.tap()
+        XCTAssertTrue(row(app, "Plan").waitForNonExistence(timeout: 5))
+        app.buttons["Home"].firstMatch.tap()
+        XCTAssertTrue(row(app, "Plan").waitForExistence(timeout: 5))
         rename("Work", "Projects")
         var wanted = ["Milk.md": "Milk", "Projects/Budget.md": "Budget", "Projects/رحلة.md": "رحلة", "Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"]
         waitForFiles(server, wanted)
@@ -578,7 +583,7 @@ final class NottsUITests: XCTestCase {
         hold("Projects", "Move")
         XCTAssertTrue(app.buttons["folder.Home"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["folder.Projects"].exists)
-        sleep(1); shot("folder-move"); app.buttons["folder.Home"].tap()
+        sleep(1); shot("folder-move"); touch(app.buttons["folder.Home"])
         wanted = ["Milk.md": "Milk", "Home/Projects/Budget.md": "Budget", "Home/Projects/رحلة.md": "رحلة", "Home/Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"]
         waitForFiles(server, wanted)
         XCTAssertTrue(app.buttons["Home/Projects"].waitForExistence(timeout: 10))

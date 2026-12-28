@@ -945,27 +945,34 @@ struct LibraryScreen: View, Equatable {
     }
     private func header(_ title: String, id: String, folder: String = "") -> some View {
         let closed = collapsed.contains(id)
-        return Button { withAnimation {
+        func toggle() {
+            withAnimation {
                 storedCollapsed = (closed ? collapsed.subtracting([id]) : collapsed.union([id])).filter { !$0.isEmpty }.sorted().joined(separator: "\n")
-            } } label: {
-            HStack {
-                Text(title)
-                Spacer()
-                Image(systemName: "chevron.down").rotationEffect(.degrees(closed ? -90 : 0)).accessibilityHidden(true)
             }
-            .font(.subheadline.weight(.semibold)).foregroundStyle(Color(Theme.caption))
-            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        let label = HStack {
+            Text(title)
+            Spacer()
+            Image(systemName: "chevron.down").rotationEffect(.degrees(closed ? -90 : 0)).accessibilityHidden(true)
+        }
+        .font(.subheadline.weight(.semibold)).foregroundStyle(Color(Theme.caption))
+        .frame(minHeight: 44).contentShape(Rectangle())
+        return Group {
+            // The bookmarks and the top of the vault are no folders.
+            if folder.isEmpty {
+                Button { toggle() } label: { label }
+            } else {
+                // The heading of a list section never opens a contextMenu. This opens when held.
+                Menu {
+                    Button { renameFolder(folder) } label: { Label("Rename", systemImage: "pencil") }
+                    Button { moveFolder(folder) } label: { Label("Move", systemImage: "folder") }
+                    Button(role: .destructive) { deleteFolder(folder) } label: { Label("Delete", systemImage: "trash") }
+                } label: { label } primaryAction: { toggle() }
+                .menuStyle(.button)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityValue(closed ? "Collapsed" : "Expanded")
-        .contextMenu {
-            // Not for the bookmarks and the top of the vault.
-            if !folder.isEmpty {
-                Button { renameFolder(folder) } label: { Label("Rename", systemImage: "pencil") }
-                Button { moveFolder(folder) } label: { Label("Move", systemImage: "folder") }
-                Button(role: .destructive) { deleteFolder(folder) } label: { Label("Delete", systemImage: "trash") }
-            }
-        }
     }
     /// Uses the full width: the panel enters right edge first, so a row with only left-hand text slides in looking empty.
     private func row(_ note: VaultNote) -> some View {
