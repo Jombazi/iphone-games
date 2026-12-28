@@ -175,8 +175,8 @@ final class VaultTests: XCTestCase {
         try await store.sync(config: server, password: "test")
         XCTAssertEqual(notes(), ["a.md": "from the computer"])
         // Bookmarks are written with the tag they were read with.
-        let result = try await store.syncBookmarks(["a.md"], since: nil, config: server, password: "test", device: "phone")
-        XCTAssertEqual(result?.all.last, "a.md")
+        let result = try await store.syncBookmarks(["a.md"], since: nil, config: server, password: "test")
+        XCTAssertEqual(result.all.last, "a.md")
         XCTAssertEqual(try Bookmarks.read(Data(XCTUnwrap(FakeServer.texts[Bookmarks.file]).utf8)).last, "a.md")
     }
     /// A tag that an older version saved with W/, and an edit before the first sync of this one.
@@ -227,11 +227,8 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(FakeServer.texts, expected)
         XCTAssertEqual(FakeServer.uploads, 2)
     }
-    /// Settings as the Windows app itself wrote them.
-    private static let windows = #"""
-    {"format":"plainva-profile","version":2,"capabilities":{"version":1,"accountProjection":"canonical-logical-v1","oauthBoundary":"installation-local-v1"},"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1","values":{"bookmarkFolders":["Work"],"bookmarks":["Milk.md","_attachments/Door.png","Work/رحلة.md"],"folderTemplates":[{"folder":"Work","template":"Templates/Ünï \"x\".md"}],"futureSetting":{"big":1766880000000,"none":null,"on":false,"ratio":0.1}},"entries":{"bookmarkFolders":{"value":["Work"],"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1"},"bookmarks":{"value":["Milk.md","_attachments/Door.png","Work/رحلة.md"],"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1"},"folderTemplates":{"value":[{"folder":"Work","template":"Templates/Ünï \"x\".md"}],"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1"},"futureSetting":{"value":{"big":1766880000000,"none":null,"on":false,"ratio":0.1},"rev":0,"updatedAt":"2026-12-28T02:17:02.019Z","deviceId":"pc-1"}}}
-    """#
-    private func json(_ text: String) throws -> NSDictionary { try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? NSDictionary) }
+    /// The list as the Windows app writes it.
+    private static let windows = #"{"version":1,"bookmarks":["Milk.md","_attachments/Door.png","Work/رحلة.md"]}"#
 
     func testBookmarksMerge() {
         func merged(_ local: [String], _ remote: [String], _ synced: [String]?) -> [String] { Bookmarks.merge(local, remote, since: synced) }
@@ -245,65 +242,57 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(merged(["b", "x"], ["a", "b", "y"], ["a", "b"]), ["b", "y", "x"])
         XCTAssertEqual(merged(["new", "b"], ["b", "a"], ["a", "b"]), ["b", "new"])  // renamed here, sorted there
     }
-    /// Everything else in the file of the Windows app stays as it was.
-    func testBookmarksChangeNothingElseInTheSettings() throws {
-        let old = try json(Self.windows), data = Data(Self.windows.utf8)
-        XCTAssertEqual(try Bookmarks.read(data), ["Milk.md", "_attachments/Door.png", "Work/رحلة.md"])
-        func check(_ new: Data, _ paths: [String], rev: Int) throws {
-            XCTAssertEqual(try Bookmarks.read(new), paths)
-            let all = try json(String(decoding: new, as: UTF8.self))
-            for part in ["values", "entries"] {
-                let before = NSMutableDictionary(dictionary: try XCTUnwrap(old[part] as? NSDictionary)), after = NSMutableDictionary(dictionary: try XCTUnwrap(all[part] as? NSDictionary))
-                before.removeObject(forKey: "bookmarks"); after.removeObject(forKey: "bookmarks")
-                XCTAssertEqual(before, after)
-            }
-            for key in ["format", "version", "capabilities"] { XCTAssertEqual(old[key] as? NSObject, all[key] as? NSObject) }
-            let entry = try XCTUnwrap((all["entries"] as? [String: Any])?["bookmarks"] as? [String: Any])
-            XCTAssertEqual(entry["rev"] as? Int, rev); XCTAssertEqual(all["rev"] as? Int, rev)
-            XCTAssertEqual(entry["deviceId"] as? String, "phone")
-            XCTAssertEqual(entry["updatedAt"] as? String, "2027-01-15T08:00:00.000Z")
-            XCTAssertEqual(entry["deleted"] as? Bool, paths.isEmpty ? true : nil)
-            XCTAssertEqual((all["values"] as? [String: Any])?["bookmarks"] as? [String], paths.isEmpty ? nil : paths)
+    func testBookmarksFile() throws {
+        XCTAssertEqual(Bookmarks.file, ".notts/bookmarks.json")
+        XCTAssertEqual(try Bookmarks.read(Data(Self.windows.utf8)), ["Milk.md", "_attachments/Door.png", "Work/رحلة.md"])
+        XCTAssertEqual(try Bookmarks.read(Data(#"{"version":1,"bookmarks":["b.md","a.md","b.md"]}"#.utf8)), ["b.md", "a.md"])
+        for paths in [[], ["Work/رحلة.md", "A & B/\"c\".md"]] {
+            let data = try Bookmarks.write(paths)
+            XCTAssertEqual(try Bookmarks.read(data), paths)
+            let all = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(all["version"] as? Int, 1); XCTAssertEqual(all["bookmarks"] as? [String], paths); XCTAssertEqual(all.count, 2)
         }
-        let date = Date(timeIntervalSince1970: 1_800_000_000)
-        let first = try Bookmarks.write(["Work/رحلة.md", "A & B/\"c\".md"], into: data, device: "phone", at: date)
-        try check(first, ["Work/رحلة.md", "A & B/\"c\".md"], rev: 1)
-        try check(Bookmarks.write([], into: first, device: "phone", at: date), [], rev: 2)
-        for bad in ["", "{}", "[1]", Self.windows.replacingOccurrences(of: "plainva-profile", with: "other"), Self.windows.replacingOccurrences(of: "\"version\":2", with: "\"version\":3")] {
-            XCTAssertThrowsError(try Bookmarks.read(Data(bad.utf8)))
-            XCTAssertThrowsError(try Bookmarks.write(["a.md"], into: Data(bad.utf8), device: "phone"))
+        for bad in ["", "{}", "[1]", #"{"version":2,"bookmarks":[]}"#, #"{"version":1}"#, #"{"version":1,"bookmarks":[1]}"#] {
+            XCTAssertThrowsError(try Bookmarks.read(Data(bad.utf8)), bad)
         }
     }
     func testBookmarksGoBothWays() async throws {
         let (store, _) = connected(["Milk.md": "Milk", "Old.md": "Old"])
         try await store.sync(config: server, password: "test")
-        func sync(_ local: [String], _ synced: [String]?) async throws -> (all: [String], synced: [String])? {
-            try await store.syncBookmarks(local, since: synced, config: server, password: "test", device: "phone")
+        func sync(_ local: [String], _ synced: [String]?) async throws -> (all: [String], synced: [String]) {
+            try await store.syncBookmarks(local, since: synced, config: server, password: "test")
         }
         func onServer() throws -> [String] { try Bookmarks.read(Data(XCTUnwrap(FakeServer.texts[Bookmarks.file]).utf8)) }
-        // Without the file of the Windows app nothing is written.
-        var result = try await sync(["Old.md"], nil)
-        XCTAssertNil(result)
-        XCTAssertNil(FakeServer.texts[Bookmarks.file])
-        FakeServer.change(Bookmarks.file, Self.windows)
+        // Without bookmarks no file is started. The first one starts it.
+        var result = try await sync([], nil)
+        XCTAssertEqual(result.synced, []); XCTAssertNil(FakeServer.texts[Bookmarks.file])
+        result = try await sync(["Old.md"], [])
+        XCTAssertEqual(result.synced, ["Old.md"]); XCTAssertEqual(try onServer(), ["Old.md"])
+        // A file that is gone takes no bookmark along.
+        FakeServer.files[Bookmarks.file] = nil
+        result = try await sync(["Old.md"], ["Old.md"])
+        XCTAssertEqual(result.all, ["Old.md"]); XCTAssertEqual(try onServer(), ["Old.md"])
+        // The Windows app starts the file in the same moment: both lists stay.
+        FakeServer.files[Bookmarks.file] = nil
+        FakeServer.late = (Bookmarks.file, Self.windows)
         let windows = ["Milk.md", "_attachments/Door.png", "Work/رحلة.md"]
         result = try await sync(["Old.md", "Milk.md"], nil)
-        XCTAssertEqual(result?.all, windows + ["Old.md"]); XCTAssertEqual(result?.synced, windows + ["Old.md"])
+        XCTAssertEqual(result.all, windows + ["Old.md"]); XCTAssertEqual(result.synced, windows + ["Old.md"])
         XCTAssertEqual(try onServer(), windows + ["Old.md"])
         // The same on both sides: nothing to upload.
         let uploads = FakeServer.uploads
         result = try await sync(windows + ["Old.md"], windows + ["Old.md"])
-        XCTAssertEqual(result?.all, windows + ["Old.md"]); XCTAssertEqual(FakeServer.uploads, uploads)
+        XCTAssertEqual(result.all, windows + ["Old.md"]); XCTAssertEqual(FakeServer.uploads, uploads)
         // The Windows app changes the list between reading and writing: both changes stay.
-        let there = try Bookmarks.write(["Milk.md", "Old.md", "Theirs.md"], into: Data(XCTUnwrap(FakeServer.texts[Bookmarks.file]).utf8), device: "pc")
+        let there = try Bookmarks.write(["Milk.md", "Old.md", "Theirs.md"])
         FakeServer.late = (Bookmarks.file, String(decoding: there, as: UTF8.self))
         result = try await sync(windows, windows + ["Old.md"])
-        XCTAssertEqual(result?.all, ["Milk.md", "Theirs.md"]); XCTAssertEqual(try onServer(), ["Milk.md", "Theirs.md"])
+        XCTAssertEqual(result.all, ["Milk.md", "Theirs.md"]); XCTAssertEqual(try onServer(), ["Milk.md", "Theirs.md"])
         // A new note has no name on the server yet. Its bookmark waits for it.
         let id = UUID()
         try await store.saveCapture(VaultNote(id: id, path: "\(id.uuidString).md", text: "Eggs"))
         result = try await sync(["Milk.md", "Theirs.md", "\(id.uuidString).md"], ["Milk.md", "Theirs.md"])
-        XCTAssertEqual(result?.all, ["Milk.md", "Theirs.md", "\(id.uuidString).md"]); XCTAssertEqual(result?.synced, ["Milk.md", "Theirs.md"])
+        XCTAssertEqual(result.all, ["Milk.md", "Theirs.md", "\(id.uuidString).md"]); XCTAssertEqual(result.synced, ["Milk.md", "Theirs.md"])
         XCTAssertEqual(try onServer(), ["Milk.md", "Theirs.md"])
         try await store.sync(config: server, password: "test")
         result = try await sync(["Milk.md", "Theirs.md", "Eggs.md"], ["Milk.md", "Theirs.md"])

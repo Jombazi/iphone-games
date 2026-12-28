@@ -454,29 +454,34 @@ final class NottsUITests: XCTestCase {
         waitForFiles(server, ["Work/Milk.md": "Milk", "Bread.md": "Fresh", "Work/Budget.md": "Budget"])
         XCTAssertFalse(app.alerts["Error"].exists)
     }
-    /// Bookmarks are the ones of the Windows app, in a settings file that its own code wrote.
+    /// The first bookmark starts the list that the Windows app shares.
+    @MainActor func testFirstBookmarkStartsTheSharedList() throws {
+        let (app, server) = try launchOnServer(["Milk.md": "Milk", "Old.md": "Old"])
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Milk").waitForExistence(timeout: 15))
+        row(app, "Milk").press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Add bookmark"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Add bookmark"].firstMatch)
+        waitForFiles(server, ["Milk.md": "Milk", "Old.md": "Old", ".notts/bookmarks.json": "{\n  \"bookmarks\" : [\n    \"Milk.md\"\n  ],\n  \"version\" : 1\n}"])
+        sleep(1); shot("bookmark-first")
+        XCTAssertFalse(app.alerts["Error"].exists)
+    }
+    /// Bookmarks go both ways between this app and the Windows app.
     @MainActor func testBookmarksAreSharedWithWindows() throws {
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("windows-settings.json")
-        let path = ".plainva/sync/settings.json", trip = "Work/رحلة.md", door = "_attachments/Door.png"
-        let (app, server) = try launchOnServer(["Milk.md": "Milk", "Old.md": "Old", trip: "رحلة", door: "no picture", path: String(contentsOf: source, encoding: .utf8)])
-        let settings = server.appendingPathComponent(path)
-        func document() throws -> [String: Any] { try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any]) }
-        func bookmarks() -> [String]? { (try? document())?["values"].flatMap { ($0 as? [String: Any])?["bookmarks"] as? [String] } }
+        let path = ".notts/bookmarks.json", trip = "Work/رحلة.md", door = "_attachments/Door.png"
+        func list(_ paths: [String]) throws -> Data { try JSONSerialization.data(withJSONObject: ["version": 1, "bookmarks": paths]) }
+        let (app, server) = try launchOnServer(["Milk.md": "Milk", "Old.md": "Old", trip: "رحلة", door: "no picture", path: String(decoding: list(["Milk.md", door, trip]), as: UTF8.self)])
+        let shared = server.appendingPathComponent(path)
+        func bookmarks() -> [String]? {
+            guard let data = try? Data(contentsOf: shared), let all = try? JSONSerialization.jsonObject(with: data) as? [String: Any], all["version"] as? Int == 1 else { return nil }
+            return all["bookmarks"] as? [String]
+        }
         func wait(_ wanted: [String], line: UInt = #line) {
             let end = Date().addingTimeInterval(20)
             while bookmarks() != wanted, Date() < end { usleep(200_000) }
             XCTAssertEqual(bookmarks(), wanted, line: line)
         }
-        /// Kept with the results, to be read by the code of the Windows app.
-        func keep(_ name: String) throws { try Data(contentsOf: settings).write(to: URL(fileURLWithPath: "/tmp/notts-shots/settings-\(name).json")) }
-        func windowsSets(_ paths: [String]) throws {
-            var all = try document(), entries = try XCTUnwrap(all["entries"] as? [String: Any]), values = try XCTUnwrap(all["values"] as? [String: Any])
-            let rev = try XCTUnwrap(all["rev"] as? Int) + 1
-            entries["bookmarks"] = ["value": paths, "rev": rev, "updatedAt": "2027-01-01T00:00:00.000Z", "deviceId": "pc-1"] as [String: Any]
-            values["bookmarks"] = paths
-            all["entries"] = entries; all["values"] = values; all["rev"] = rev
-            try JSONSerialization.data(withJSONObject: all).write(to: settings)
-        }
+        func windowsSets(_ paths: [String]) throws { try list(paths).write(to: shared) }
         func waitForRows(_ note: String, _ count: Int, line: UInt = #line) {
             let end = Date().addingTimeInterval(15)
             while rows(app, note).count != count, Date() < end { usleep(200_000) }
@@ -495,7 +500,6 @@ final class NottsUITests: XCTestCase {
         pick("Old", "Add bookmark")
         wait(["Milk.md", door, trip, "Old.md"])
         waitForRows("Old", 2)
-        try keep("added")
         // A renamed note keeps its bookmark, a deleted one loses it.
         pick("Old", "File name")
         let name = app.alerts["File name"].textFields.firstMatch
@@ -523,7 +527,6 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.alerts["Delete note?"].waitForExistence(timeout: 5))
         app.alerts["Delete note?"].buttons["Delete"].tap()
         wait(["Bread.md", door, trip])
-        try keep("changed")
         // Changed on Windows: another order, then one less.
         try windowsSets([trip, door, "Bread.md"])
         pullDown(app)
@@ -537,7 +540,6 @@ final class NottsUITests: XCTestCase {
         pick("Bread", "Remove bookmark")
         wait([door])
         XCTAssertTrue(app.buttons["Bookmarks"].waitForNonExistence(timeout: 5))
-        try keep("removed")
         XCTAssertFalse(app.alerts["Error"].exists)
     }
     /// Holding a folder renames, moves and deletes it with everything in it.

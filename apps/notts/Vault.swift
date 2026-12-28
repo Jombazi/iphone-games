@@ -716,17 +716,19 @@ actor VaultStore {
     }
 
     /// Brings the bookmarks of this iPhone and of the server together: the whole list, and the part that is on the server now.
-    /// Nil while there is no list on the server. Only the Windows app can start its file.
-    func syncBookmarks(_ local: [String], since synced: [String]?, config: VaultConfig, password: String, cellular: Bool = true, device: String) async throws -> (all: [String], synced: [String])? {
+    func syncBookmarks(_ local: [String], since synced: [String]?, config: VaultConfig, password: String, cellular: Bool = true) async throws -> (all: [String], synced: [String]) {
         let client = try DAVClient(config: config, password: password, cellular: cellular)
         // A new note gets its name when it is uploaded; until then the server knows no such file.
         let unsent = Set(try load().notes.filter { $0.etag == nil }.map { $0.note.path })
         for _ in 1...3 {
-            guard let file = try await client.bookmarks() else { return nil }
-            let remote = try Bookmarks.read(file.data), all = Bookmarks.merge(local, remote, since: synced)
+            let file = try await client.bookmarks()
+            let remote = try file.map { try Bookmarks.read($0.data) } ?? []
+            // A missing file is not an emptied list: it is started again with what is here.
+            let all = Bookmarks.merge(local, remote, since: file == nil ? nil : synced)
             let sent = all.filter { !unsent.contains($0) || remote.contains($0) }
             if sent == remote { return (all, sent) }
-            let status = try await client.put(Bookmarks.file, data: Bookmarks.write(sent, into: file.data, device: device), etag: file.etag).status
+            if file == nil { try await client.makeParents(Bookmarks.file) }
+            let status = try await client.put(Bookmarks.file, data: Bookmarks.write(sent), etag: file?.etag).status
             if (200...299).contains(status) { return (all, sent) }
             guard status == 412 else { throw VaultError.http(status) }
         }
@@ -734,9 +736,10 @@ actor VaultStore {
     }
 }
 
-/// The bookmarks of the Windows app. They lie in the file it shares its settings with, which holds much more than them.
+/// The bookmarks in their order, in a file the Windows app shares: {"version": 1, "bookmarks": ["Work/Budget.md"]}
 enum Bookmarks {
-    static let file = ".plainva/sync/settings.json"
+    static let folder = ".notts", file = folder + "/bookmarks.json"
+    private struct List: Codable { var version = 1; var bookmarks: [String] }
 
     /// What was added and removed on either side since both lists were the same. Without that knowledge nothing is removed.
     static func merge(_ local: [String], _ remote: [String], since synced: [String]?) -> [String] {
@@ -747,31 +750,14 @@ enum Bookmarks {
         return remote.filter { !removed.contains($0) } + local.filter { !synced.contains($0) && !remote.contains($0) }
     }
     static func read(_ data: Data) throws -> [String] {
-        guard let entry = try document(data).entries["bookmarks"] as? [String: Any], entry["deleted"] as? Bool != true else { return [] }
-        guard let paths = entry["value"] as? [String] else { throw VaultError.invalidResponse }
+        guard let list = try? JSONDecoder().decode(List.self, from: data), list.version == 1 else { throw VaultError.invalidResponse }
         var seen = Set<String>()
-        return paths.filter { seen.insert($0).inserted }
+        return list.bookmarks.filter { seen.insert($0).inserted }
     }
-    /// Changes the bookmarks and nothing else. The higher number makes the Windows app take them.
-    static func write(_ paths: [String], into data: Data, device: String, at date: Date = Date()) throws -> Data {
-        var (all, entries, rev) = try document(data)
-        rev += 1
-        let format = ISO8601DateFormatter()
-        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let stamp: [String: Any] = ["rev": rev, "updatedAt": format.string(from: date), "deviceId": device]
-        var entry = stamp, values = all["values"] as? [String: Any] ?? [:]
-        // The Windows app writes an empty list as a deleted setting.
-        if paths.isEmpty { entry["deleted"] = true; values.removeValue(forKey: "bookmarks") }
-        else { entry["value"] = paths; values["bookmarks"] = paths }
-        entries["bookmarks"] = entry
-        all["entries"] = entries; all["values"] = values
-        all.merge(stamp) { _, new in new }
-        return try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-    }
-    private static func document(_ data: Data) throws -> (all: [String: Any], entries: [String: Any], rev: Int) {
-        guard let all = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], all["format"] as? String == "plainva-profile",
-              all["version"] as? Int == 2, let rev = all["rev"] as? Int, let entries = all["entries"] as? [String: Any] else { throw VaultError.invalidResponse }
-        return (all, entries, rev)
+    static func write(_ paths: [String]) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(List(bookmarks: paths))
     }
 }
 
@@ -809,7 +795,7 @@ final class DAVClient {
         session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
     }
     private func url(_ path: String) throws -> URL {
-        guard validPath(path) || path == Bookmarks.file else { throw VaultError.invalidPath }
+        guard validPath(path) || path == Bookmarks.file || path == Bookmarks.folder else { throw VaultError.invalidPath }
         return path.split(separator: "/").reduce(root) { $0.appendingPathComponent(String($1)) }
     }
     private func request(_ url: URL, method: String, headers: [String: String] = [:], body: Data? = nil) async throws -> (Data, HTTPURLResponse) {

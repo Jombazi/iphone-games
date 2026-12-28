@@ -33,5 +33,7 @@ enum Theme {
     static let tintYellow = hex(0xf7cb30)
     static let tintGreen = hex(0x118a37)
     static let tintBlue = hex(0x0083a1)
+    /// Not from the theme file: the purple the Windows app shows bookmarks in.
+    static let bookmark = hex(0xc2aafa)
 }
 #endif

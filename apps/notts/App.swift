@@ -39,8 +39,8 @@ import Security
     @Published var settingsOpen = ProcessInfo.processInfo.arguments.contains("-demoSettings")
     /// Paths, in the order of the list. The Windows app also bookmarks other files; they are kept but not listed.
     @Published var bookmarks = UserDefaults.standard.stringArray(forKey: "favorites") ?? []
-    /// The bookmarks as this iPhone and the server last agreed on them.
-    private var syncedBookmarks = UserDefaults.standard.stringArray(forKey: "bookmarksSynced")
+    /// The bookmarks as this iPhone and the server last agreed on them. Up to 4.6 that was another file, under another key.
+    private var syncedBookmarks = UserDefaults.standard.stringArray(forKey: "bookmarksShared")
     @Published var folders: [String] = []
     /// Where the open, still empty note will go.
     @Published var newFolder = NotesModel.defaultFolder
@@ -231,13 +231,12 @@ import Security
     }
     private func persistBookmarks() {
         UserDefaults.standard.set(bookmarks, forKey: "favorites")
-        UserDefaults.standard.set(syncedBookmarks, forKey: "bookmarksSynced")
+        UserDefaults.standard.set(syncedBookmarks, forKey: "bookmarksShared")
     }
     /// Runs after the notes, so that the server has the files the bookmarks name.
     private func syncBookmarks(_ config: VaultConfig, cellular: Bool) async throws {
-        let device = UserDefaults.standard.string(forKey: "bookmarksDevice") ?? UUID().uuidString, before = bookmarks
-        UserDefaults.standard.set(device, forKey: "bookmarksDevice")
-        guard let result = try await store.syncBookmarks(before, since: syncedBookmarks, config: config, password: password, cellular: cellular, device: device) else { return }
+        let before = bookmarks
+        let result = try await store.syncBookmarks(before, since: syncedBookmarks, config: config, password: password, cellular: cellular)
         // What was changed here meanwhile stays, and goes with the next sync.
         let all = Bookmarks.merge(bookmarks, result.all, since: before)
         guard all != bookmarks || result.synced != syncedBookmarks else { return }
@@ -984,7 +983,7 @@ struct LibraryScreen: View, Equatable {
                     Text(title).font(.headline).lineLimit(1).frame(maxWidth: .infinity, alignment: side(title))
                     Group {
                         if pin { Image(systemName: "pin.fill").foregroundStyle(Color(Theme.flagged)).accessibilityLabel("Pinned") }
-                        if marked { Image(systemName: "bookmark.fill").foregroundStyle(Color(Theme.tintYellow)).accessibilityLabel("Bookmarked") }
+                        if marked { Image(systemName: "bookmark.fill").foregroundStyle(Color(Theme.bookmark)).accessibilityLabel("Bookmarked") }
                         if prefs.dates, let date = note.modified { Text(NoteNaming.when(date)).foregroundStyle(Color(Theme.caption)).fixedSize() }
                     }
                     .font(.subheadline)
