@@ -95,6 +95,17 @@ enum NoteNaming {
     static func folderName(_ folder: String) -> String { folder.isEmpty ? "Notes" : folder }
     static func join(_ folder: String, _ name: String) -> String { folder.isEmpty ? name : folder + "/" + name }
 
+    /// The new path of a file or folder after `from` became `to`. Nil when it was deleted.
+    static func following(_ path: String, from: String, to: String?) -> String? {
+        guard path == from || path.hasPrefix(from + "/") else { return path }
+        return to.map { $0 + path.dropFirst(from.count) }
+    }
+    /// Names that work on Windows too.
+    static func isFolderName(_ name: String) -> Bool {
+        let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*").union(.controlCharacters)
+        return !name.isEmpty && name.utf8.count <= 200 && !name.hasPrefix(".") && !name.hasSuffix(".") && name.rangeOfCharacter(from: forbidden) == nil
+    }
+
     /// The note a link like [[Folder/Name#Part|text]] leads to.
     static func linked(_ reference: String, in notes: [VaultNote]) -> VaultNote? {
         var target = reference.components(separatedBy: "|")[0].components(separatedBy: "#")[0]

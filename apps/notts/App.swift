@@ -253,6 +253,57 @@ import Security
             if selected == note.id { newNote() }
         }
     }
+    func files(in folder: String) async -> [String] {
+        await flush()
+        do { return try await store.files(in: folder) } catch { self.error = error.localizedDescription; return [] }
+    }
+    func renameFolder(_ folder: String, name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard NoteNaming.isFolderName(name) else { error = VaultError.folderName.localizedDescription; return }
+        changeFolder(folder, to: NoteNaming.join(NoteNaming.folder(folder), name))
+    }
+    /// Renames or moves the folder, or deletes it without `to`. A sync comes first, so the server has all that is in it.
+    func changeFolder(_ from: String, to: String?, confirmed: [String] = []) {
+        guard from != to, !demo else { return }
+        Task {
+            await carryTicks()
+            if config != nil {
+                await sync(asked: true)
+                await synced()
+                guard !password.isEmpty else { return }
+                if let syncProblem { error = syncProblem; return }
+            }
+            await flush()
+            await synced()
+            syncing = true
+            defer { syncing = false }
+            do {
+                let cellular = UserDefaults.standard.object(forKey: "syncCellular") as? Bool ?? true
+                try await store.changeFolder(from, to: to, confirmed: Set(confirmed), config: config, password: password, cellular: cellular)
+                followFolder(from, to: to)
+                await reload()
+                if let selected, !notes.contains(where: { $0.id == selected }) { newNote() }
+                changes += 1
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+    /// Bookmarks and settings that name the folder.
+    private func followFolder(_ from: String, to: String?) {
+        func new(_ path: String) -> String? { NoteNaming.following(path, from: from, to: to) }
+        bookmarks = bookmarks.compactMap(new)
+        persistBookmarks()
+        let defaults = UserDefaults.standard
+        defaults.set(new(Self.defaultFolder) ?? "", forKey: "newNoteFolder")
+        newFolder = new(newFolder) ?? ""
+        // The list keeps closed folders with a slash in front.
+        for (key, start) in [("listHidden", ""), ("listCollapsed", "/")] {
+            guard let old = defaults.string(forKey: key) else { continue }
+            let lines = old.components(separatedBy: "\n").compactMap { line in
+                line.hasPrefix(start) ? new(String(line.dropFirst(start.count))).map { start + $0 } : line
+            }
+            defaults.set(lines.joined(separator: "\n"), forKey: key)
+        }
+    }
     /// Runs after every edit made so far is saved, then shows the result in the list.
     private func change(_ work: @escaping @MainActor (VaultStore) async throws -> Void) {
         let previous = pending, before = revision
@@ -394,11 +445,12 @@ import Security
 struct EditorScreen: View {
     /// Which note a folder is being chosen for.
     private enum FolderPick: Identifiable {
-        case newNote, move(VaultNote)
+        case newNote, move(VaultNote), folder(String)
         var id: String {
             switch self {
             case .newNote: return "new"
             case .move(let note): return note.id.uuidString
+            case .folder(let path): return "folder." + path
             }
         }
     }
@@ -423,6 +475,8 @@ struct EditorScreen: View {
     @State private var renaming: VaultNote?
     @State private var newPath = ""
     @State private var deleting: VaultNote?
+    @State private var renamingFolder: String?
+    @State private var deletingFolder: FolderDeletion?
 
     /// The keyboard comes up by itself only for a new note.
     private static var startsTyping: Bool {
@@ -434,7 +488,7 @@ struct EditorScreen: View {
     private var sheetOpen: Bool {
         if model.settingsOpen || showPins || showAttachments { return true }
         if attachmentAction != nil || preview != nil || picking != nil { return true }
-        return renaming != nil || deleting != nil
+        return renaming != nil || deleting != nil || renamingFolder != nil || deletingFolder != nil
     }
 
     var body: some View {
@@ -451,7 +505,8 @@ struct EditorScreen: View {
             .sheet(isPresented: $model.settingsOpen, onDismiss: { model.saveSettings(); Task { await reconcileAndSync() } }) { SettingsScreen().environmentObject(model) }
             .sheet(isPresented: $showPins) { LivePinsScreen(bridge: live) }
             .sheet(isPresented: $showAttachments) { AttachmentsScreen(text: model.text, notePath: current?.path ?? "", store: model.store) }
-            .sheet(item: $picking) { pick in FolderPicker(model: model, chosen: chosenFolder(pick)) { choose($0, for: pick) } }
+            .sheet(item: $picking) { pick in FolderPicker(model: model, chosen: chosenFolder(pick), moving: movedFolder(pick)) { choose($0, for: pick) } }
+            .modifier(FolderAlerts(model: model, renaming: $renamingFolder, name: $newPath, deleting: $deletingFolder))
             .attachmentPreview($preview)
             .alert("File name", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { note in
                 TextField("Path", text: $newPath)
@@ -509,7 +564,8 @@ struct EditorScreen: View {
                           open: { note in if model.selected != note.id { model.open(note) }; closeLibrary(typing: false) },
                           newNote: { model.newNote(); closeLibrary(typing: prefs.newNoteKeyboard) },
                           openSettings: { model.settingsOpen = true }, openPins: { showPins = true },
-                          togglePin: togglePin, move: { picking = .move($0) }, rename: rename, delete: delete).equatable()
+                          togglePin: togglePin, move: { picking = .move($0) }, rename: rename, delete: delete,
+                          renameFolder: { newPath = ($0 as NSString).lastPathComponent; renamingFolder = $0 }, moveFolder: { picking = .folder($0) }, deleteFolder: deleteFolder).equatable()
         } editor: {
             NavigationStack {
                 NottsEditor(
@@ -616,17 +672,28 @@ struct EditorScreen: View {
         }
     }
     private func chosenFolder(_ pick: FolderPick) -> String {
-        if case .move(let note) = pick { return NoteNaming.folder(note.path) }
-        return model.newFolder
+        switch pick {
+        case .newNote: return model.newFolder
+        case .move(let note): return NoteNaming.folder(note.path)
+        case .folder(let path): return NoteNaming.folder(path)
+        }
+    }
+    private func movedFolder(_ pick: FolderPick) -> String? {
+        if case .folder(let path) = pick { return path }
+        return nil
     }
     private func choose(_ folder: String, for pick: FolderPick) {
         switch pick {
         case .newNote: model.newFolder = folder
         case .move(let note): model.move(note, to: folder)
+        case .folder(let path): model.changeFolder(path, to: NoteNaming.join(folder, (path as NSString).lastPathComponent))
         }
     }
     private func rename(_ note: VaultNote) { newPath = note.path; renaming = note }
     private func delete(_ note: VaultNote) { if prefs.confirmDelete { deleting = note } else { model.remove(note) } }
+    private func deleteFolder(_ folder: String) {
+        Task { deletingFolder = FolderDeletion(folder: folder, files: await model.files(in: folder)) }
+    }
     /// Focus is dropped here because a change made while SwiftUI is already updating the panel would be lost.
     private func openLibrary() { libraryVisible = true; focused = false; showLibrary = true }
     private func closeLibrary(typing: Bool) { restoreKeyboard = typing; showLibrary = false }
@@ -683,11 +750,16 @@ struct EditorScreen: View {
 struct FolderPicker: View {
     @ObservedObject var model: NotesModel
     let chosen: String
+    /// A folder can't go into itself.
+    var moving: String?
     let choose: (String) -> Void
+    private var choices: [String] {
+        model.folderChoices(including: chosen).filter { folder in moving.map { folder != $0 && !folder.hasPrefix($0 + "/") } ?? true }
+    }
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            List(model.folderChoices(including: chosen), id: \.self) { folder in
+            List(choices, id: \.self) { folder in
                 Button { choose(folder); dismiss() } label: {
                     HStack {
                         Label(NoteNaming.folderName(folder), systemImage: "folder")
@@ -706,6 +778,34 @@ struct FolderPicker: View {
         .tint(Color(Theme.tint))
         .presentationDetents([.medium, .large])
         .task { await model.loadFolders() }
+    }
+}
+
+struct FolderDeletion {
+    let folder: String
+    let files: [String]
+    var summary: String {
+        let notes = files.filter { $0.lowercased().hasSuffix(".md") }.count, others = files.count - notes
+        let counts = [notes == 1 ? "1 note" : "\(notes) notes"] + (others == 0 ? [] : [others == 1 ? "1 other file" : "\(others) other files"])
+        return folder + "\n" + counts.joined(separator: ", ")
+    }
+}
+private struct FolderAlerts: ViewModifier {
+    let model: NotesModel
+    @Binding var renaming: String?
+    @Binding var name: String
+    @Binding var deleting: FolderDeletion?
+    func body(content: Content) -> some View {
+        content
+            .alert("Folder name", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { folder in
+                TextField("Name", text: $name)
+                Button("Save") { model.renameFolder(folder, name: name) }
+                Button("Cancel", role: .cancel) { }
+            }
+            .alert("Delete folder?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { item in
+                Button("Delete", role: .destructive) { model.changeFolder(item.folder, to: nil, confirmed: item.files) }
+                Button("Cancel", role: .cancel) { }
+            } message: { Text($0.summary) }
     }
 }
 
@@ -731,6 +831,9 @@ struct LibraryScreen: View, Equatable {
     let move: (VaultNote) -> Void
     let rename: (VaultNote) -> Void
     let delete: (VaultNote) -> Void
+    let renameFolder: (String) -> Void
+    let moveFolder: (String) -> Void
+    let deleteFolder: (String) -> Void
     var prefs = Prefs()
     /// The panel always exists, so typing must not rebuild the whole list while it is off screen.
     nonisolated static func == (a: Self, b: Self) -> Bool { !a.visible && !b.visible }
@@ -837,10 +940,10 @@ struct LibraryScreen: View, Equatable {
         ForEach(groups) { group in
             Section {
                 if !headed || !collapsed.contains(group.id) { ForEach(group.notes) { row($0) } }
-            } header: { if headed { header(group.title, id: group.id) } }
+            } header: { if headed { header(group.title, id: group.id, folder: String(group.id.dropFirst())) } }
         }
     }
-    private func header(_ title: String, id: String) -> some View {
+    private func header(_ title: String, id: String, folder: String = "") -> some View {
         let closed = collapsed.contains(id)
         return Button { withAnimation {
                 storedCollapsed = (closed ? collapsed.subtracting([id]) : collapsed.union([id])).filter { !$0.isEmpty }.sorted().joined(separator: "\n")
@@ -855,6 +958,14 @@ struct LibraryScreen: View, Equatable {
         }
         .buttonStyle(.plain)
         .accessibilityValue(closed ? "Collapsed" : "Expanded")
+        .contextMenu {
+            // Not for the bookmarks and the top of the vault.
+            if !folder.isEmpty {
+                Button { renameFolder(folder) } label: { Label("Rename", systemImage: "pencil") }
+                Button { moveFolder(folder) } label: { Label("Move", systemImage: "folder") }
+                Button(role: .destructive) { deleteFolder(folder) } label: { Label("Delete", systemImage: "trash") }
+            }
+        }
     }
     /// Uses the full width: the panel enters right edge first, so a row with only left-hand text slides in looking empty.
     private func row(_ note: VaultNote) -> some View {

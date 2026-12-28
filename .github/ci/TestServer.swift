@@ -73,6 +73,12 @@ final class TestServer: URLProtocol {
         case "DELETE":
             guard (try? FileManager.default.removeItem(at: target)) != nil else { return (404, [:], Data()) }
             return (204, [:], Data())
+        case "MOVE":
+            guard folder, let to = request.value(forHTTPHeaderField: "Destination").flatMap(URL.init(string:)) else { return (404, [:], Data()) }
+            let place = Self.root.appendingPathComponent(to.path.dropFirst("/vault".count).split(separator: "/").joined(separator: "/"))
+            if FileManager.default.fileExists(atPath: place.path) { return (412, [:], Data()) }
+            guard (try? FileManager.default.moveItem(at: target, to: place)) != nil else { return (409, [:], Data()) }
+            return (204, [:], Data())
         case "MKCOL":
             if folder { return (405, [:], Data()) }
             guard (try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)) != nil else { return (409, [:], Data()) }

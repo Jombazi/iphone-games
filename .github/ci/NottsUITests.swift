@@ -540,6 +540,64 @@ final class NottsUITests: XCTestCase {
         try keep("removed")
         XCTAssertFalse(app.alerts["Error"].exists)
     }
+    /// Holding a folder renames, moves and deletes it with everything in it.
+    @MainActor func testFolderMenu() throws {
+        let (app, server) = try launchOnServer(["Milk.md": "Milk", "Work/Budget.md": "Budget", "Work/رحلة.md": "رحلة", "Work/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"])
+        func hold(_ folder: String, _ action: String) {
+            XCTAssertTrue(app.buttons[folder].firstMatch.waitForExistence(timeout: 10), folder)
+            app.buttons[folder].firstMatch.press(forDuration: 1.2)
+            XCTAssertTrue(app.buttons[action].firstMatch.waitForExistence(timeout: 5), action)
+            sleep(1); if action == "Rename" { shot("folder-menu") }
+            touch(app.buttons[action].firstMatch); sleep(1)
+        }
+        func rename(_ folder: String, _ new: String) {
+            hold(folder, "Rename")
+            let name = app.alerts["Folder name"].textFields.firstMatch
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+            XCTAssertEqual(name.value as? String, folder)
+            sleep(1); name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + new)
+            app.alerts["Folder name"].buttons["Save"].tap()
+        }
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Budget").waitForExistence(timeout: 15))
+        row(app, "Budget").press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Add bookmark"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Add bookmark"].firstMatch); sleep(1)
+        rename("Work", "Projects")
+        var wanted = ["Milk.md": "Milk", "Projects/Budget.md": "Budget", "Projects/رحلة.md": "رحلة", "Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"]
+        waitForFiles(server, wanted)
+        XCTAssertTrue(app.buttons["Projects"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Work"].exists)
+        XCTAssertEqual(rows(app, "Budget").count, 2)
+        // The name of another folder is refused.
+        rename("Projects", "Home")
+        XCTAssertTrue(app.alerts["Error"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.alerts["Error"].staticTexts["A folder with this name already exists there."].exists)
+        app.alerts["Error"].buttons["OK"].tap()
+        waitForFiles(server, wanted)
+        hold("Projects", "Move")
+        XCTAssertTrue(app.buttons["folder.Home"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["folder.Projects"].exists)
+        sleep(1); shot("folder-move"); app.buttons["folder.Home"].tap()
+        wanted = ["Milk.md": "Milk", "Home/Projects/Budget.md": "Budget", "Home/Projects/رحلة.md": "رحلة", "Home/Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"]
+        waitForFiles(server, wanted)
+        XCTAssertTrue(app.buttons["Home/Projects"].waitForExistence(timeout: 10))
+        XCTAssertEqual(rows(app, "Budget").count, 2)
+        let question = app.alerts["Delete folder?"]
+        hold("Home", "Delete")
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        XCTAssertTrue(question.staticTexts["Home\n3 notes, 1 other file"].exists)
+        shot("folder-delete"); question.buttons["Cancel"].tap()
+        sleep(3); waitForFiles(server, wanted)
+        hold("Home", "Delete")
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        question.buttons["Delete"].tap()
+        waitForFiles(server, ["Milk.md": "Milk"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: server.appendingPathComponent("Home").path))
+        XCTAssertTrue(row(app, "Budget").waitForNonExistence(timeout: 10))
+        XCTAssertTrue(row(app, "Milk").exists)
+        XCTAssertFalse(app.alerts["Error"].exists)
+    }
     /// With the setting off, pulling the list does nothing.
     @MainActor func testPullDownCanBeTurnedOff() throws {
         let (app, server) = try launchOnServer(["Milk.md": "Milk"], pull: false)

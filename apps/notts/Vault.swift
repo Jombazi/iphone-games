@@ -30,7 +30,7 @@ struct VaultNote: Codable, Identifiable, Equatable {
 }
 
 enum VaultError: Error {
-    case invalidPath, duplicatePath, invalidOrigin, invalidResponse, missingETag, conflict, busy, unboundCache, differentVault, unsent
+    case invalidPath, duplicatePath, folderName, folderTaken, folderChanged, invalidOrigin, invalidResponse, missingETag, conflict, busy, unboundCache, differentVault, unsent
     case http(Int)
 }
 
@@ -39,6 +39,9 @@ extension VaultError: LocalizedError {
         switch self {
         case .invalidPath: return "This name can't be used for a note or file."
         case .duplicatePath: return "Another note or file already has this name."
+        case .folderName: return "This name can't be used for a folder."
+        case .folderTaken: return "A folder with this name already exists there."
+        case .folderChanged: return "The files in this folder changed. Nothing was deleted."
         case .invalidOrigin: return "The vault address is not valid."
         case .invalidResponse, .missingETag: return "The server sent an answer Notts can't read."
         case .conflict: return "The note also changed on the server."
@@ -311,6 +314,68 @@ actor VaultStore {
             }
         }
         return found.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Everything in the folder and in the folders inside it.
+    func files(in folder: String) throws -> [String] {
+        let state = try load()
+        return (state.notes.map { $0.note.path } + state.attachments.map { $0.path }).filter { $0.hasPrefix(folder + "/") }
+    }
+
+    /// Renames or moves a folder with all that is in it. Without `to` it is deleted, but only if it holds nothing beyond `confirmed`.
+    /// The server does it in one step, which keeps the dates of the notes. Until it has, nothing changes here.
+    func changeFolder(_ from: String, to: String?, confirmed: Set<String> = [], config: VaultConfig?, password: String, cellular: Bool = true) async throws {
+        guard !syncing else { throw VaultError.busy }
+        syncing = true
+        defer { syncing = false }
+        guard try load().vault == config else { throw VaultError.differentVault }
+        let own = NoteNaming.pathKey(from), key = to.map(NoteNaming.pathKey)
+        if let to {
+            guard validPath(from), validPath(to), to != from, !to.hasPrefix(from + "/") else { throw VaultError.folderName }
+        }
+        /// "work" and "Work" are the same folder on Windows.
+        func taken(_ paths: [String]) -> Bool {
+            guard let key, key != own else { return to.map { new in paths.contains { $0 == new || $0.hasPrefix(new + "/") } } ?? false }
+            return paths.map(NoteNaming.pathKey).contains { $0 == key || $0.hasPrefix(key + "/") }
+        }
+        let state = try load()
+        guard !taken(state.notes.map { $0.note.path } + state.attachments.map { $0.path }) else { throw VaultError.folderTaken }
+        if let config {
+            let client = try DAVClient(config: config, password: password, cellular: cellular)
+            let listing = try await client.list()
+            guard !taken(Array(listing.keys)) else { throw VaultError.folderTaken }
+            if to == nil {
+                let there = listing.values.filter { !$0.collection && $0.path.hasPrefix(from + "/") }.map { $0.path }
+                guard confirmed.isSuperset(of: there) else { throw VaultError.folderChanged }
+            }
+            if listing[from] != nil {
+                if let to { try await client.makeParents(to); try await client.moveFolder(from, to: to) }
+                else { try await client.deleteFolder(from) }
+            }
+        }
+        try follow(from, to: to, confirmed: confirmed)
+    }
+    private func follow(_ from: String, to: String?, confirmed: Set<String>) throws {
+        var state = try load(), blobs: [UUID] = []
+        func new(_ path: String) -> String? { NoteNaming.following(path, from: from, to: to) }
+        state.notes = state.notes.compactMap { record in
+            var record = record
+            if let path = new(record.note.path) { record.note.path = path; return record }
+            // Written after the question was asked, so it was not part of the answer.
+            return record.etag == nil && !confirmed.contains(record.note.path) ? record : nil
+        }
+        state.attachments = state.attachments.compactMap { record in
+            var record = record
+            if let path = new(record.path) { record.path = path; return record }
+            if record.etag == nil && !confirmed.contains(record.path) { return record }
+            blobs.append(record.blob)
+            return nil
+        }
+        state.deletions = state.deletions.compactMap { deletion in new(deletion.path).map { Deletion(path: $0, etag: deletion.etag) } }
+        state.folders = state.folders?.compactMap(new)
+        if let pending = state.inFlightNote { state.inFlightNote = new(pending.note.path).map { var record = pending; record.note.path = $0; return record } }
+        try persist(state)
+        for blob in blobs { try? FileManager.default.removeItem(at: blobURL(blob)) }
     }
 
     func updateFolders(_ paths: [String]) throws {
@@ -759,6 +824,17 @@ final class DAVClient {
     }
     func delete(_ path: String, etag: String) async throws -> Int {
         try await request(url(path), method: "DELETE", headers: ["If-Match": etag]).1.statusCode
+    }
+    /// Never replaces a folder that is already there.
+    func moveFolder(_ path: String, to: String) async throws {
+        let headers = ["Destination": try url(to).appendingPathComponent("").absoluteString, "Overwrite": "F"]
+        let status = try await request(url(path).appendingPathComponent(""), method: "MOVE", headers: headers).1.statusCode
+        if status == 412 { throw VaultError.folderTaken }
+        guard (200...299).contains(status) else { throw VaultError.http(status) }
+    }
+    func deleteFolder(_ path: String) async throws {
+        let status = try await request(url(path).appendingPathComponent(""), method: "DELETE").1.statusCode
+        guard status == 404 || (200...299).contains(status) else { throw VaultError.http(status) }
     }
     func isMissing(_ path: String) async throws -> Bool {
         let (_, response) = try await request(url(path), method: "HEAD", headers: ["Cache-Control": "no-cache"])

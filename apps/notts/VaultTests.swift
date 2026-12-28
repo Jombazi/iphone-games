@@ -7,8 +7,10 @@ final class FakeServer: URLProtocol {
     static var uploads = 0
     /// Written by someone else right before the next upload arrives.
     static var late: (path: String, text: String)?
+    /// Refuses to move and delete.
+    static var broken = false
     private static let lock = NSLock()
-    static func reset(_ texts: [String: String]) { lock.lock(); files = texts.mapValues { (Data($0.utf8), 1) }; uploads = 0; late = nil; lock.unlock() }
+    static func reset(_ texts: [String: String]) { lock.lock(); files = texts.mapValues { (Data($0.utf8), 1) }; uploads = 0; late = nil; broken = false; lock.unlock() }
     static func change(_ path: String, _ text: String) { lock.lock(); files[path] = (Data(text.utf8), (files[path]?.version ?? 0) + 1); lock.unlock() }
     static var texts: [String: String] { lock.lock(); defer { lock.unlock() }; return files.mapValues { String(decoding: $0.data, as: UTF8.self) } }
 
@@ -53,7 +55,17 @@ final class FakeServer: URLProtocol {
             let version = (file?.version ?? 0) + 1
             Self.files[path] = (sent(), version); Self.uploads += 1
             return (201, ["ETag": "\"v\(version)\""], Data())
-        case "DELETE": Self.files[path] = nil; return (204, [:], Data())
+        case "DELETE":
+            if Self.broken { return (500, [:], Data()) }
+            Self.files = Self.files.filter { $0.key != path && !$0.key.hasPrefix(path + "/") }
+            return (204, [:], Data())
+        case "MOVE":
+            if Self.broken { return (500, [:], Data()) }
+            guard request.value(forHTTPHeaderField: "Overwrite") == "F", let to = request.value(forHTTPHeaderField: "Destination").flatMap(URL.init(string:)) else { return (400, [:], Data()) }
+            let place = to.path.dropFirst("/vault".count).split(separator: "/").joined(separator: "/")
+            if Self.files.keys.contains(where: { $0.hasPrefix(place + "/") }) { return (412, [:], Data()) }
+            Self.files = Dictionary(uniqueKeysWithValues: Self.files.map { ($0.key.hasPrefix(path + "/") ? place + $0.key.dropFirst(path.count) : $0.key, $0.value) })
+            return (204, [:], Data())
         case "MKCOL": return (405, [:], Data())
         case "PROPFIND":
             guard path.isEmpty || Self.files.keys.contains(where: { $0.hasPrefix(path + "/") }) else { return (404, [:], Data()) }
@@ -254,6 +266,86 @@ final class VaultTests: XCTestCase {
         FakeServer.change(Bookmarks.file, "{ broken")
         do { _ = try await sync([], ["Milk.md"]); XCTFail("read a broken file") } catch { }
         XCTAssertEqual(FakeServer.texts[Bookmarks.file], "{ broken")
+    }
+    func testFolderNames() {
+        for good in ["Work", "عمل", "A & B (2)", "v1.2"] { XCTAssertTrue(NoteNaming.isFolderName(good), good) }
+        for bad in ["", ".hidden", "a/b", "a:b", "what?", "end."] { XCTAssertFalse(NoteNaming.isFolderName(bad), bad) }
+        XCTAssertEqual(NoteNaming.following("A/x.md", from: "A", to: "B/A"), "B/A/x.md")
+        XCTAssertEqual(NoteNaming.following("AB/x.md", from: "A", to: "B"), "AB/x.md")
+        XCTAssertNil(NoteNaming.following("A/x.md", from: "A", to: nil))
+    }
+    func testFolderIsRenamedMovedAndDeletedWithAllThatIsInIt() async throws {
+        let start = ["Top.md": "Top", "Work/Budget.md": "Budget", "Work/Sub/رحلة.md": "رحلة", "Work/_attachments/a.png": "picture", "Works/Other.md": "Other", "Home/Plan.md": "Plan"]
+        let (store, dir) = connected(start)
+        try await store.sync(config: server, password: "test")
+        let before = try await store.notes()
+        func change(_ from: String, _ to: String?, _ confirmed: [String] = []) async throws {
+            try await store.changeFolder(from, to: to, confirmed: Set(confirmed), config: server, password: "test")
+        }
+        func refused(_ from: String, _ to: String?, _ confirmed: [String] = [], line: UInt = #line) async throws {
+            let files = FakeServer.texts, notes = try await store.notes()
+            do { try await change(from, to, confirmed); XCTFail("not refused", line: line) } catch { }
+            let after = try await store.notes()
+            XCTAssertEqual(FakeServer.texts, files, line: line); XCTAssertEqual(after, notes, line: line)
+        }
+        func same(line: UInt = #line) async throws {
+            let saved = try await VaultStore(directory: dir).notes()
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: saved.map { ($0.path, $0.text) }), FakeServer.texts.filter { $0.key.hasSuffix(".md") }, line: line)
+        }
+        // An edit that is not on the server yet goes along.
+        let budget = try XCTUnwrap(before.first { $0.path == "Work/Budget.md" })
+        try await store.saveEditedText(id: budget.id, text: "Budget 2")
+        try await change("Work", "عمل")
+        XCTAssertEqual(Set(FakeServer.texts.keys), ["Top.md", "عمل/Budget.md", "عمل/Sub/رحلة.md", "عمل/_attachments/a.png", "Works/Other.md", "Home/Plan.md"])
+        var notes = try await store.notes()
+        XCTAssertEqual(notes.first { $0.id == budget.id }?.path, "عمل/Budget.md")
+        XCTAssertEqual(Set(notes.map(\.id)), Set(before.map(\.id)))
+        for note in notes where note.id != budget.id { XCTAssertEqual(note.modified, before.first { $0.id == note.id }?.modified) }
+        let picture = try await store.attachment("عمل/_attachments/a.png")
+        XCTAssertEqual(picture, Data("picture".utf8))
+        // Only the edit is uploaded.
+        try await store.sync(config: server, password: "test")
+        XCTAssertEqual(FakeServer.uploads, 1); XCTAssertEqual(FakeServer.texts["عمل/Budget.md"], "Budget 2")
+        try await same()
+        let folders = try await store.folders()
+        XCTAssertFalse(folders.contains("Work"))
+        // Another folder of that name, itself, a hidden one, and a server that says no.
+        try await refused("عمل", "Home"); try await refused("عمل", "home"); try await refused("عمل", "عمل/Sub/عمل"); try await refused("عمل", ".x")
+        FakeServer.broken = true
+        try await refused("عمل", "New"); try await refused("Home", nil, ["Home/Plan.md"])
+        FakeServer.broken = false
+        // Only the capitals differ.
+        try await change("Home", "home")
+        try await change("عمل", "home/عمل")
+        XCTAssertEqual(FakeServer.texts["home/عمل/Sub/رحلة.md"], "رحلة")
+        try await store.sync(config: server, password: "test")
+        XCTAssertEqual(FakeServer.uploads, 1)
+        try await same()
+        // A file that came in after the question stops the deletion.
+        let files = try await store.files(in: "home")
+        XCTAssertEqual(files.count, 4)
+        FakeServer.change("home/New.md", "New")
+        try await refused("home", nil, files)
+        try await store.sync(config: server, password: "test")
+        let all = try await store.files(in: "home")
+        try await change("home", nil, all)
+        XCTAssertEqual(FakeServer.texts, ["Top.md": "Top", "Works/Other.md": "Other"])
+        try await store.sync(config: server, password: "test")
+        try await same()
+        notes = try await store.notes()
+        XCTAssertEqual(notes.map(\.path), ["Top.md", "Works/Other.md"])
+        let gone = try await store.attachment("home/عمل/_attachments/a.png")
+        XCTAssertNil(gone); XCTAssertEqual(FakeServer.uploads, 1)
+    }
+    func testFolderWithoutAServer() async throws {
+        let (store, _) = connected([:])
+        try await store.save(VaultNote(path: "A/One.md", text: "One"))
+        try await store.changeFolder("A", to: "B", config: nil, password: "")
+        var paths = try await store.notes().map(\.path)
+        XCTAssertEqual(paths, ["B/One.md"])
+        try await store.changeFolder("B", to: nil, confirmed: ["B/One.md"], config: nil, password: "")
+        paths = try await store.notes().map(\.path)
+        XCTAssertEqual(paths, [])
     }
     func testKnowsWhetherSomethingIsUnsent() async throws {
         let (store, _) = connected(["a.md": "a", "b.md": "b"])
