@@ -545,6 +545,8 @@ final class NottsUITests: XCTestCase {
     /// Holding a folder renames, moves and deletes it with everything in it.
     @MainActor func testFolderMenu() throws {
         let (app, server) = try launchOnServer(["Milk.md": "Milk", "Work/Budget.md": "Budget", "Work/رحلة.md": "رحلة", "Work/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"])
+        // The bookmark goes along with its folder, on the server too.
+        func marked(_ list: String) -> String { "{\n  \"bookmarks\" : [\n\(list)\n  ],\n  \"version\" : 1\n}" }
         func hold(_ folder: String, _ action: String) {
             XCTAssertTrue(app.buttons[folder].firstMatch.waitForExistence(timeout: 10), folder)
             // A menu reports a point beside its label as the place to touch. A finger lands on the heading.
@@ -572,7 +574,7 @@ final class NottsUITests: XCTestCase {
         touch(app.buttons["Home"].firstMatch)
         XCTAssertTrue(row(app, "Plan").waitForExistence(timeout: 5))
         rename("Work", "Projects")
-        var wanted = ["Milk.md": "Milk", "Projects/Budget.md": "Budget", "Projects/رحلة.md": "رحلة", "Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"]
+        var wanted = ["Milk.md": "Milk", "Projects/Budget.md": "Budget", "Projects/رحلة.md": "رحلة", "Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan", ".notts/bookmarks.json": marked("    \"Projects/Budget.md\"")]
         waitForFiles(server, wanted)
         XCTAssertTrue(app.buttons["Projects"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Work"].exists)
@@ -587,7 +589,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["folder.Home"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["folder.Projects"].exists)
         sleep(1); shot("folder-move"); touch(app.buttons["folder.Home"])
-        wanted = ["Milk.md": "Milk", "Home/Projects/Budget.md": "Budget", "Home/Projects/رحلة.md": "رحلة", "Home/Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"]
+        wanted = ["Milk.md": "Milk", "Home/Projects/Budget.md": "Budget", "Home/Projects/رحلة.md": "رحلة", "Home/Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan", ".notts/bookmarks.json": marked("    \"Home/Projects/Budget.md\"")]
         waitForFiles(server, wanted)
         XCTAssertTrue(app.buttons["Home/Projects"].waitForExistence(timeout: 10))
         XCTAssertEqual(rows(app, "Budget").count, 2)
@@ -600,7 +602,7 @@ final class NottsUITests: XCTestCase {
         hold("Home", "Delete")
         XCTAssertTrue(question.waitForExistence(timeout: 5))
         question.buttons["Delete"].tap()
-        waitForFiles(server, ["Milk.md": "Milk"])
+        waitForFiles(server, ["Milk.md": "Milk", ".notts/bookmarks.json": marked("")])
         XCTAssertFalse(FileManager.default.fileExists(atPath: server.appendingPathComponent("Home").path))
         XCTAssertTrue(row(app, "Budget").waitForNonExistence(timeout: 10))
         XCTAssertTrue(row(app, "Milk").exists)
