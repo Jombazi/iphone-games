@@ -212,11 +212,20 @@
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "4.4",
+      "version": "4.5",
       "versionDate": "2026-12-28",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-8/notts-v4.4.ipa",
-      "size": 1561831,
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-9/notts-v4.5.ipa",
+      "size": 1595105,
       "versions": [
+        {
+          "version": "4.5",
+          "buildVersion": "9",
+          "date": "2026-12-28",
+          "localizedDescription": "Hold a folder heading in the notes list to rename, move or delete the folder; tapping it still opens and closes the folder. Sorting bookmarks shows one Done button instead of two.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-9/notts-v4.5.ipa",
+          "size": 1595105,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "4.4",
           "buildVersion": "8",
