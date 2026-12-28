@@ -212,11 +212,20 @@
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "4.6",
+      "version": "4.7",
       "versionDate": "2026-12-28",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-10/notts-v4.6.ipa",
-      "size": 1596955,
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-11/notts-v4.7.ipa",
+      "size": 1596525,
       "versions": [
+        {
+          "version": "4.7",
+          "buildVersion": "11",
+          "date": "2026-12-28",
+          "localizedDescription": "Bookmarks are now shared with the Windows app through a file of their own in the vault, which the first app to sync creates. The bookmark icon in the notes list is purple.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-11/notts-v4.7.ipa",
+          "size": 1596525,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "4.6",
           "buildVersion": "10",
