@@ -545,7 +545,8 @@ final class NottsUITests: XCTestCase {
         let (app, server) = try launchOnServer(["Milk.md": "Milk", "Work/Budget.md": "Budget", "Work/رحلة.md": "رحلة", "Work/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"])
         func hold(_ folder: String, _ action: String) {
             XCTAssertTrue(app.buttons[folder].firstMatch.waitForExistence(timeout: 10), folder)
-            app.buttons[folder].firstMatch.press(forDuration: 1.2)
+            // A menu reports a point beside its label as the place to touch. A finger lands on the heading.
+            app.buttons[folder].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
             XCTAssertTrue(app.buttons[action].firstMatch.waitForExistence(timeout: 5), action)
             sleep(1); if action == "Rename" { shot("folder-menu") }
             touch(app.buttons[action].firstMatch); sleep(1)
@@ -564,9 +565,9 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Add bookmark"].firstMatch.waitForExistence(timeout: 5))
         sleep(1); touch(app.buttons["Add bookmark"].firstMatch); sleep(1)
         // A tap still closes and opens the folder.
-        app.buttons["Home"].firstMatch.tap()
+        touch(app.buttons["Home"].firstMatch)
         XCTAssertTrue(row(app, "Plan").waitForNonExistence(timeout: 5))
-        app.buttons["Home"].firstMatch.tap()
+        touch(app.buttons["Home"].firstMatch)
         XCTAssertTrue(row(app, "Plan").waitForExistence(timeout: 5))
         rename("Work", "Projects")
         var wanted = ["Milk.md": "Milk", "Projects/Budget.md": "Budget", "Projects/رحلة.md": "رحلة", "Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan"]
