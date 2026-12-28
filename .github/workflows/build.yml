@@ -17,12 +17,16 @@ on:
         description: Test Notts without publishing a release
         type: boolean
         default: false
+      only:
+        description: Quick check of these Notts simulator tests, separated by spaces (no app file)
+        type: string
+        default: ''
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-${{ inputs.app }}
+  group: build-${{ inputs.app }}${{ inputs.only && '-quick' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -33,12 +37,23 @@ jobs:
     env:
       APP_SLUG: ${{ inputs.app }}
       BUILD_NUMBER: ${{ inputs.build }}
+      VALIDATE_ONLY: ${{ inputs.validate_only }}
+      ONLY_TESTS: ${{ inputs.only }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: |
           [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Build must be a whole number.'; exit 1; }
+          if [[ -n "$ONLY_TESTS" ]]; then
+            [[ "$APP_SLUG" == notts && "$VALIDATE_ONLY" == true ]] || { echo 'A quick check is only for testing Notts.'; exit 1; }
+            [[ "$ONLY_TESTS" =~ ^test[A-Za-z0-9]+(\ test[A-Za-z0-9]+)*$ ]] || { echo 'Give test names separated by single spaces.'; exit 1; }
+            # xcodebuild can pass without running anything when a name is wrong.
+            for t in $ONLY_TESTS; do
+              grep -q "func $t()" .github/ci/NottsUITests.swift || { echo "No such test: $t"; exit 1; }
+            done
+            exit 0
+          fi
           d="apps/$APP_SLUG"
           if [[ "$APP_SLUG" == notts ]]; then
             python3 "$d/test-fixture.py"
@@ -64,14 +79,15 @@ jobs:
           xcrun simctl boot "$device" || true
           xcrun simctl bootstatus "$device" -b >/dev/null
           xcrun simctl io "$device" recordVideo --codec=h264 --force /tmp/notts-shots/run.mp4 & video=$!
+          only=(); for t in $ONLY_TESTS; do only+=("-only-testing:NottsUITests/NottsUITests/$t"); done
           status=0
-          xcodebuild test -quiet -project "$project" -scheme Notts -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/notts.xcresult" || status=$?
+          xcodebuild test -quiet -project "$project" -scheme Notts -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/notts.xcresult" "${only[@]}" || status=$?
           kill -INT "$video"; wait "$video" || true
           exit "$status"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ !cancelled() && inputs.app == 'notts' && inputs.validate_only }}
         with:
-          name: notts-validation
+          name: ${{ inputs.only && 'notts-quick' || 'notts-validation' }}
           path: |
             dist/*.ipa
             ${{ runner.temp }}/notts.xcresult
