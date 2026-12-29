@@ -1,6 +1,4 @@
 #import "Hooks.h"
-#import <Security/Security.h>
-#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
 @implementation HQRServer
@@ -141,77 +139,10 @@ static void hookRequests(void) {
     method_setImplementation(create, (IMP)hookedDelegateSession);
 }
 
-// MARK: A re-signed copy has no access to the original app's keychain or shared folder.
-// Use this copy's own instead.
-
-static CFDictionaryRef ownKeychain(CFDictionaryRef query) CF_RETURNS_RETAINED {
-    CFMutableDictionaryRef copy = CFDictionaryCreateMutableCopy(NULL, 0, query);
-    CFDictionaryRemoveValue(copy, kSecAttrAccessGroup);
-    return copy;
-}
-
-__attribute__((visibility("default"))) OSStatus hqrItemAdd(CFDictionaryRef query, CFTypeRef *result) {
-    CFDictionaryRef own = ownKeychain(query);
-    OSStatus status = SecItemAdd(own, result);
-    CFRelease(own);
-    return status;
-}
-
-__attribute__((visibility("default"))) OSStatus hqrItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
-    CFDictionaryRef own = ownKeychain(query);
-    OSStatus status = SecItemCopyMatching(own, result);
-    CFRelease(own);
-    return status;
-}
-
-__attribute__((visibility("default"))) OSStatus hqrItemUpdate(CFDictionaryRef query, CFDictionaryRef changes) {
-    CFDictionaryRef own = ownKeychain(query), ownChanges = ownKeychain(changes);
-    OSStatus status = SecItemUpdate(own, ownChanges);
-    CFRelease(own);
-    CFRelease(ownChanges);
-    return status;
-}
-
-__attribute__((visibility("default"))) OSStatus hqrItemDelete(CFDictionaryRef query) {
-    CFDictionaryRef own = ownKeychain(query);
-    OSStatus status = SecItemDelete(own);
-    CFRelease(own);
-    return status;
-}
-
-static NSURL *(*originalContainer)(id, SEL, NSString *);
-
-static NSURL *hookedContainer(NSFileManager *self, SEL command, NSString *group) {
-    NSURL *shared = originalContainer(self, command, group);
-    if (shared) return shared;
-    NSURL *support = [self URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *own = [support URLByAppendingPathComponent:@"SharedContainer" isDirectory:YES];
-    [self createDirectoryAtURL:own withIntermediateDirectories:YES attributes:nil error:nil];
-    return own;
-}
-
-// MARK: iOS gives a re-signed copy no access to the original of a picked file: Open does nothing.
-// Every file picker asks for a copy instead.
-
-typedef id (*InitPicker)(__attribute__((ns_consumed)) id, SEL, NSArray *, BOOL) NS_RETURNS_RETAINED;
-static InitPicker originalPicker;
-
-static id hookedPicker(__attribute__((ns_consumed)) id self, SEL command, NSArray *types, BOOL asCopy) NS_RETURNS_RETAINED {
-    return originalPicker(self, command, types, YES);
-}
-
 __attribute__((constructor)) static void start(void) {
     @autoreleasepool {
         servers = [NSMutableDictionary dictionary];
         sessions = [NSHashTable weakObjectsHashTable];
         hookRequests();
-        Method container = class_getInstanceMethod(NSFileManager.class,
-                                                   @selector(containerURLForSecurityApplicationGroupIdentifier:));
-        originalContainer = (NSURL *(*)(id, SEL, NSString *))method_getImplementation(container);
-        method_setImplementation(container, (IMP)hookedContainer);
-        Method picker = class_getInstanceMethod(UIDocumentPickerViewController.class,
-                                                @selector(initForOpeningContentTypes:asCopy:));
-        originalPicker = (InitPicker)method_getImplementation(picker);
-        method_setImplementation(picker, (IMP)hookedPicker);
     }
 }

@@ -1,4 +1,4 @@
-"""Simulator test: fake server here, real touches in ui/UITests.swift. run.py <Host.app> <Plain.app> <screenshots folder>"""
+"""Simulator test: fake server here, real touches in ui/UITests.swift. run.py <Host.app> <screenshots folder>"""
 import json
 import re
 import shutil
@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-APP, PLAIN, SHOTS = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+APP, SHOTS = sys.argv[1], Path(sys.argv[2])
 SHOTS.mkdir(parents=True, exist_ok=True)
 SETS = [["Yes, go ahead", "No, leave it", "What would change if you did that, and can it be undone later?"],
         ["Now test it", "نعم، تابع من فضلك", "Can I switch from Individual to Organization later?"], ["Third best", "Third two", "Third three"]]
@@ -21,7 +21,7 @@ state = {}
 
 
 def reset():
-    state.update(turn=1, ready={}, sent=[], dismissed=[], reports=[], refused=0, generated=0, redirected=0)
+    state.update(turn=1, ready={}, sent=[], dismissed=[], refused=0, generated=0, redirected=0)
 
 
 class Server(BaseHTTPRequestHandler):
@@ -60,9 +60,7 @@ class Server(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != "Bearer test" and "session=test" not in self.headers.get("Cookie", ""):
             state["refused"] += 1
             return self.reply(401, {})
-        if url.path == "/api/report":
-            state["reports"].append(query["text"])
-        elif url.path == "/api/sent":
+        if url.path == "/api/sent":
             state["sent"].append(query["text"])
             state["turn"] += 1
         elif url.path.startswith("/api/plugins/quick-replies/"):
@@ -128,7 +126,6 @@ simctl("boot", DEVICE, check=False)
 simctl("bootstatus", DEVICE, "-b")
 simctl("keychain", DEVICE, "add-root-cert", str(ca))
 simctl("install", DEVICE, APP)
-simctl("install", DEVICE, PLAIN)
 
 work = Path(tempfile.mkdtemp()).resolve() / "ui"
 shutil.copytree(Path(__file__).resolve().parent / "ui", work)

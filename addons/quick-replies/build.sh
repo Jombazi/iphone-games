@@ -10,10 +10,8 @@ build() { # sdk target output
   xcrun --sdk "$1" clang -fobjc-arc -fvisibility=hidden -O2 -Wall -Werror -isysroot "$sdk" -target "$2" -c Hooks.m -o "$work/Hooks-$1.o"
   xcrun --sdk "$1" swiftc -swift-version 5 -parse-as-library -O -module-name QuickReplies -emit-library \
     -import-objc-header Hooks.h -sdk "$sdk" -target "$2" QuickReplies.swift "$work/Hooks-$1.o" \
-    -framework Security -Xlinker -install_name -Xlinker @executable_path/Frameworks/QuickReplies.dylib -o "$3"
-  for name in _hqr_anyview _hqrItemAdd _hqrItemCopyMatching _hqrItemUpdate _hqrItemDelete; do
-    xcrun nm -gU "$3" | grep -q " $name\$" || { echo "missing $name"; exit 1; }
-  done
+    -Xlinker -install_name -Xlinker @executable_path/Frameworks/QuickReplies.dylib -o "$3"
+  xcrun nm -gU "$3" | grep -q ' _hqr_anyview$' || { echo 'missing _hqr_anyview'; exit 1; }
 }
 
 build iphoneos arm64-apple-ios26.0 dist/QuickReplies.dylib
@@ -37,25 +35,11 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 </dict></plist>
 PLIST
-cat > "$work/entitlements.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>application-identifier</key><string>TESTTEAM.com.jombazi.quickreplies.host</string>
-<key>keychain-access-groups</key><array><string>TESTTEAM.com.jombazi.quickreplies.host</string></array>
-</dict></plist>
-PLIST
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -O -module-name HermesMobile \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios26.0-simulator test/Host.swift \
-  -Xlinker -headerpad -Xlinker 0x1000 \
-  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$work/entitlements.plist" -o "$app/Host"
+  -Xlinker -headerpad -Xlinker 0x1000 -o "$app/Host"
 codesign --remove-signature "$app/Host"
-plain="$work/Plain.app" # the same app without the add-on, to show what the add-on changes
-mkdir "$plain"
-cp "$app/Host" "$app/Info.plist" "$plain/"
-plutil -replace CFBundleIdentifier -string com.jombazi.quickreplies.plain "$plain/Info.plist"
-plutil -replace CFBundleName -string Plain "$plain/Info.plist"
-codesign -f -s - "$plain"
 python3 patch_ipa.py binary "$app/Host"
 codesign -f -s - "$app/Frameworks/QuickReplies.dylib"
 codesign -f -s - "$app"
-python3 -u test/run.py "$app" "$plain" "$PWD/shots"
+python3 -u test/run.py "$app" "$PWD/shots"

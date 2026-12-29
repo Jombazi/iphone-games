@@ -4,7 +4,6 @@ import XCTest
 private struct ServerState: Decodable {
     var sent: [String]
     var dismissed: [Int]
-    var reports: [String]
     var refused: Int
     var generated: Int
     var redirected: Int
@@ -56,10 +55,6 @@ private struct ServerState: Decodable {
         try launch()
         try wait("three replies appear") { shows(first) }
         XCTAssertEqual(try server().generated, 1)
-        try wait("keychain and shared folder work") {
-            let reports = try server().reports
-            return reports.contains("keychain 0 0 saved") && reports.contains("folder ok")
-        }
         Thread.sleep(forTimeInterval: 0.5)
         shot("1-replies")
         app.buttons[first[0]].tap()
@@ -117,39 +112,6 @@ private struct ServerState: Decodable {
         try wait("the reply is sent") { try !server().sent.isEmpty }
         try wait("the draft is back") { boxText == draft }
         XCTAssertEqual(try server().sent, [first[1]])
-    }
-
-    private var plain: XCUIApplication { XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.plain") }
-
-    private func openPicker(in app: XCUIApplication, _ arguments: String...) throws {
-        continueAfterFailure = false
-        app.terminate()
-        _ = try get("reset")
-        app.launchArguments = arguments
-        app.launch()
-        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 25))
-        app.buttons["Files"].tap()
-    }
-
-    private func report(_ start: String, seconds: Double = 25) throws -> String {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            if let found = try server().reports.first(where: { $0.hasPrefix(start) }) { return found }
-            Thread.sleep(forTimeInterval: 0.3)
-        }
-        shot("failed")
-        return "no report: \(try server().reports)"
-    }
-
-    func testPickerAsksForACopyAndTheFileArrives() throws {
-        try openPicker(in: app, "-deliver")
-        XCTAssertEqual(try report("mode"), "mode copy")
-        XCTAssertEqual(try report("pick"), "picked delivered.txt hello")
-    }
-
-    func testWithoutTheAddOnThePickerAsksForTheOriginal() throws {
-        try openPicker(in: plain)
-        XCTAssertEqual(try report("mode"), "mode original")
     }
 
     func testWithoutKeyboardSendNothingIsLost() throws {
