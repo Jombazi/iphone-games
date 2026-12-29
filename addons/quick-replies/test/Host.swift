@@ -3,6 +3,7 @@ import Observation
 import Security
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 let typed = "http://127.0.0.1:8765" // what the user enters; it only redirects
 let base = "https://127.0.0.1:8766"
@@ -108,6 +109,7 @@ struct ChatView: View {
     @State var session = ChatSession()
     @State var text = ""
     @State var keychain = ""
+    @State var picking = false
 
     func submit() {
         guard !text.isEmpty else { return }
@@ -124,7 +126,10 @@ struct ChatView: View {
                     Text($1).frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
             }
-            Text(keychain).font(.caption)
+            HStack {
+                Text(keychain).font(.caption)
+                Button("Files") { picking = true }
+            }
             if session.isResponding { Text("answering").font(.caption) }
             slots.accessory
             HStack {
@@ -137,7 +142,24 @@ struct ChatView: View {
             .padding(.horizontal, 12)
         }
         .preferredColorScheme(.dark)
+        // The same picker as in the real app's message box.
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            Task {
+                do {
+                    let file = try result.get()[0]
+                    let access = file.startAccessingSecurityScopedResource()
+                    defer { if access { file.stopAccessingSecurityScopedResource() } }
+                    let place = file.path.contains("/Documents/") ? "original" : "copy"
+                    let text = try String(contentsOf: file, encoding: .utf8)
+                    await session.post("/api/report", "picked \(place) \(file.lastPathComponent) \(text)")
+                } catch {
+                    await session.post("/api/report", "picker error \(error)")
+                }
+            }
+        }
+        .fileDialogDefaultDirectory(.documentsDirectory)
         .task {
+            try? Data("hello".utf8).write(to: .documentsDirectory.appending(path: "sample.txt"))
             await signIn()
             let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "test", kSecAttrAccount: "test",
                                          kSecAttrAccessGroup: "OTHERTEAM.other.app"]

@@ -119,6 +119,46 @@ private struct ServerState: Decodable {
         XCTAssertEqual(try server().sent, [first[1]])
     }
 
+    /// Picks sample.txt in the Files picker and returns what the app received.
+    private func pick(in app: XCUIApplication) throws -> String {
+        continueAfterFailure = false
+        app.terminate()
+        _ = try get("reset")
+        app.launch()
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 25))
+        Thread.sleep(forTimeInterval: 3) // the file is saved and the sign-in is done
+        app.buttons["Files"].tap()
+        let file = app.cells.matching(NSPredicate(format: "label CONTAINS 'sample' OR identifier CONTAINS 'sample'")).firstMatch
+        let open = app.buttons["Open"]
+        let found = file.waitForExistence(timeout: 30)
+        shot("7-picker")
+        XCTAssertTrue(found, app.debugDescription)
+        file.tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 10), app.debugDescription)
+        open.tap()
+        let end = Date().addingTimeInterval(20)
+        while Date() < end {
+            if let report = try server().reports.first(where: { $0.hasPrefix("pick") }) {
+                XCTAssertTrue(open.waitForNonExistence(timeout: 5), "the picker should close")
+                shot("8-picked")
+                return report
+            }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        shot("failed")
+        XCTFail(app.debugDescription)
+        return ""
+    }
+
+    func testPickedFileArrivesAsACopy() throws {
+        XCTAssertEqual(try pick(in: app), "picked copy sample.txt hello")
+    }
+
+    func testWithoutTheAddOnThePickerReturnsTheOriginal() throws {
+        XCTAssertEqual(try pick(in: XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.plain")),
+                       "picked original sample.txt hello")
+    }
+
     func testWithoutKeyboardSendNothingIsLost() throws {
         try launch("-noKeyboardSend", "-bearer")
         try wait("replies appear") { shows(first) }
