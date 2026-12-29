@@ -136,6 +136,8 @@ struct ChatView: View {
         .preferredColorScheme(.dark)
         .task {
             await signIn()
+            // Like the real app, which loads its chats once it has signed in.
+            await session.post("/api/sessions", "")
         }
     }
 }
