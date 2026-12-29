@@ -27,7 +27,7 @@ final class ShareViewController: UIViewController {
 
     static func pinURL(_ text: String, image: String?) -> URL? {
         var parts = URLComponents()
-        parts.scheme = "notts"
+        parts.scheme = Pin.scheme
         parts.host = "pin"
         parts.queryItems = [URLQueryItem(name: "text", value: text)]
         if let image { parts.queryItems?.append(URLQueryItem(name: "image", value: image)) }

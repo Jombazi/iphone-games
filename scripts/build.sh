@@ -24,14 +24,24 @@ widget_min=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get
 app_min=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("min_ios", "16.0"))' "$app_dir/app.json")
 app_intents=false
 python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("app_intents") is not True)' "$app_dir/app.json" && app_intents=true
+watch_test=false
+if python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("watch_test") is not True)' "$app_dir/app.json"; then
+  [[ "$slug" == notts && "$mode" == unsigned && "${BUILD_NUMBER:-}" == 12 ]] || { echo 'Watch test requires unsigned Notts build 12.'; exit 1; }
+  watch_test=true
+fi
 sources=("$app_dir/App.swift")
+test_flag=''
+if [[ "$watch_test" == true ]]; then
+  sources+=("$app_dir/WatchPins.swift" "$app_dir/WatchPhone.swift")
+  test_flag=-DNOTTS_WATCH_TEST
+fi
 [[ -f "$app_dir/Shared.swift" ]] && sources+=("$app_dir/Shared.swift")
 if [[ "$slug" == notts ]]; then
   sources+=("$app_dir/Vault.swift" "$app_dir/Live.swift" "$app_dir/NoteNaming.swift" "$app_dir/Markdown.swift" "$app_dir/RichText.swift" "$app_dir/Editor.swift" "$app_dir/Panels.swift" "$app_dir/Theme.swift" "$app_dir/EditorStyle.swift" "$app_dir/Settings.swift" "$app_dir/Attachment.swift")
 fi
 if [[ "$app_intents" == true ]]; then
   # Opt-in (app.json "app_intents": true): Shortcuts actions need the metadata Xcode normally generates.
-  bash scripts/app_intents.sh "$slug" "$sdk" "arm64-apple-ios$app_min" "$bundle_id" "$app" "$work" "${sources[@]}"
+  AI_SWIFTC_FLAGS="${AI_SWIFTC_FLAGS:-} $test_flag" bash scripts/app_intents.sh "$slug" "$sdk" "arm64-apple-ios$app_min" "$bundle_id" "$app" "$work" "${sources[@]}"
 else
   if [[ "$slug" == peel ]]; then
     bash "$app_dir/build-codec.sh" "$sdk" arm64-apple-ios16.0 "$work/libPeelWebP.a"
@@ -39,7 +49,7 @@ else
     cp "$app_dir/Codec-LICENSE" "$app/Codec-LICENSE.txt"
   fi
   xcrun --sdk iphoneos swiftc -parse-as-library -O -sdk "$sdk" \
-    -target "arm64-apple-ios$app_min" "${sources[@]}" -o "$app/$slug"
+    -target "arm64-apple-ios$app_min" ${test_flag:+"$test_flag"} "${sources[@]}" -o "$app/$slug"
 fi
 xcrun vtool -show-build "$app/$slug"
 # Optional WidgetKit extension (Live Activities): apps/<slug>/Widget.swift (+ Shared.swift).
@@ -51,11 +61,11 @@ if [[ -f "$app_dir/Widget.swift" ]]; then
   [[ -f "$app_dir/Shared.swift" ]] && widget_sources+=("$app_dir/Shared.swift")
   if [[ "$app_intents" == true ]]; then
     # Interactive Live Activity buttons (Button(intent:)) need App Intents metadata in the extension too.
-    AI_SWIFTC_FLAGS="-application-extension -Xlinker -e -Xlinker _NSExtensionMain" \
+    AI_SWIFTC_FLAGS="-application-extension -Xlinker -e -Xlinker _NSExtensionMain $test_flag" \
       bash scripts/app_intents.sh Widget "$sdk" "arm64-apple-ios$widget_min" "$bundle_id.widget" "$appex" "$work" "${widget_sources[@]}"
   else
     xcrun --sdk iphoneos swiftc -parse-as-library -application-extension -Xlinker -e -Xlinker _NSExtensionMain -O -sdk "$sdk" \
-      -module-name Widget -target arm64-apple-ios$widget_min "${widget_sources[@]}" -o "$appex/Widget"
+      -module-name Widget -target arm64-apple-ios$widget_min ${test_flag:+"$test_flag"} "${widget_sources[@]}" -o "$appex/Widget"
   fi
 fi
 # Optional share extension: apps/<slug>/Share.swift with @objc(ShareViewController).
@@ -65,7 +75,7 @@ if [[ -f "$app_dir/Share.swift" ]]; then
   share_appex="$app/PlugIns/Share.appex"
   mkdir -p "$share_appex"
   xcrun --sdk iphoneos swiftc -parse-as-library -Xlinker -e -Xlinker _NSExtensionMain -O -sdk "$sdk" \
-    -module-name Share -target arm64-apple-ios$widget_min "$app_dir/Share.swift" "$app_dir/Shared.swift" -o "$share_appex/Share"
+    -module-name Share -target arm64-apple-ios$widget_min ${test_flag:+"$test_flag"} "$app_dir/Share.swift" "$app_dir/Shared.swift" -o "$share_appex/Share"
 fi
 
 if [[ "$mode" == signed ]]; then
@@ -226,6 +236,9 @@ PY
     if [[ -n "$share_appex" ]] && codesign -d "$share_appex/Share" >/dev/null 2>&1; then
       codesign --remove-signature "$share_appex/Share"
     fi
+  fi
+  if [[ "$watch_test" == true ]]; then
+    bash scripts/build-notts-watch.sh "$app" "$work"
   fi
   dest="$PWD/dist/$slug-v$version.ipa"
   (cd "$work" && zip -qr "$dest" Payload)

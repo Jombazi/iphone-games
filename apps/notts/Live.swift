@@ -6,21 +6,60 @@ import UIKit
 import ImageIO
 import UniformTypeIdentifiers
 
-/// The pins are whatever is on the Lock Screen, so swiping a card away there unpins the note here.
+/// Lock Screen cards are transient; Watch pins persist until unpinned in Notts.
 @MainActor final class LiveBridge: ObservableObject {
     static let shared = LiveBridge()
     @Published private(set) var pins: [Pinned] = []
     @Published private(set) var activeIDs: Set<String> = []
+    @Published private(set) var watchPins = WatchPins()
     @Published var error: String?
+    private let phone = WatchPhone()
     private var reconciling = false
     private var watches: [String: Task<Void, Never>] = [:]
     private var ended: Set<String> = []   // cards this app took down; the system may still list them for a moment
 
-    init() { reload() }
+    init() {
+        do { watchPins = try WatchPins.load(from: WatchPhone.file) }
+        catch { self.error = error.localizedDescription }
+        reload()
+    }
+
+    var pinIDs: Set<String> { activeIDs.union(watchPins.notes.map { $0.id.uuidString }) }
+    var displayedPins: [Pinned] {
+        pins + watchPins.notes.filter { !activeIDs.contains($0.id.uuidString) }.map {
+            Pinned(id: $0.id.uuidString, title: "", body: $0.text, image: nil, source: nil)
+        }
+    }
+
+    private func updateWatchPins(_ change: (inout WatchPins) -> Bool) throws {
+        var next = watchPins
+        guard change(&next) else { return }
+        try next.save(to: WatchPhone.file)
+        watchPins = next
+        phone.send(next)
+    }
+
+    private static func watchPin(_ note: VaultNote) -> WatchPin {
+        let title = NoteNaming.display(note)
+        let text = NoteNaming.card(note).trimmingCharacters(in: .whitespacesAndNewlines)
+        return WatchPin(id: note.id, title: title, text: text.isEmpty ? title : text)
+    }
+
+    func refreshWatchPins(from notes: [VaultNote]) {
+        do {
+            let pinned = Set(watchPins.notes.map(\.id))
+            try updateWatchPins { snapshot in
+                let original = snapshot
+                for note in notes where pinned.contains(note.id) { _ = snapshot.edit(Self.watchPin(note)) }
+                return original != snapshot
+            }
+        } catch { self.error = error.localizedDescription }
+    }
 
     private static func noteID(_ activity: Activity<PinAttributes>) -> String { activity.attributes.noteID ?? activity.id }
 
     func reload() {
+        phone.send(watchPins)
         let running = Activity<PinAttributes>.activities.filter {
             ($0.activityState == .active || $0.activityState == .stale) && !ended.contains($0.id)
         }
@@ -54,7 +93,8 @@ import UniformTypeIdentifiers
     }
 
     func pin(_ note: VaultNote, source: URL? = nil, imageData: Data? = nil) async throws {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw LiveError.disabled }
+        try updateWatchPins { $0.pin(Self.watchPin(note)) }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let id = note.id.uuidString
         let old = pins.first { $0.id == id }
         var image = old?.image
@@ -145,6 +185,7 @@ import UniformTypeIdentifiers
                 try PinJournal.write(pending)
             }
         }
+        refreshWatchPins(from: Array(changed.values))
         for note in changed.values { await refresh(note) }
     }
 
@@ -186,7 +227,8 @@ import UniformTypeIdentifiers
     }
 
     func remove(where matches: (Pinned) -> Bool) async throws {
-        let ids = Set(pins.filter(matches).map(\.id))
+        let ids = Set(displayedPins.filter(matches).map(\.id))
+        try updateWatchPins { $0.remove(Set(ids.compactMap(UUID.init(uuidString:)))) }
         await end { ids.contains($0) }
         reload()
     }
@@ -196,11 +238,10 @@ import UniformTypeIdentifiers
 }
 
 enum LiveError: LocalizedError {
-    case image, disabled
+    case image
     var errorDescription: String? {
         switch self {
         case .image: return "Couldn't save the image."
-        case .disabled: return "Live Activities are turned off for Notts in iPhone Settings."
         }
     }
 }
@@ -213,7 +254,7 @@ struct LivePinsScreen: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(bridge.pins) { pin in
+                ForEach(bridge.displayedPins) { pin in
                     VStack(spacing: 10) {
                         PinCard(text: pin.body, size: .small, centered: centered, theme: CardTheme(stored: theme), image: PinImage.load(pin.image))
                             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -225,7 +266,7 @@ struct LivePinsScreen: View {
                     }
                     .listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
-                if !bridge.pins.isEmpty {
+                if !bridge.displayedPins.isEmpty {
                     Button("Unpin all", role: .destructive) { bridge.unpinAll() }
                         .frame(maxWidth: .infinity, minHeight: 44).listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }

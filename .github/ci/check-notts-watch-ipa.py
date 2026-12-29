@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Check the unsigned device package, not the simulator product."""
+import plistlib
+import struct
+import sys
+from pathlib import PurePosixPath
+from zipfile import ZipFile
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+with ZipFile(sys.argv[1]) as ipa:
+    require(ipa.testzip() is None, 'Corrupt IPA')
+    files = set(ipa.namelist())
+    phone = 'Payload/notts.app'
+    watches = sorted(p for p in files if p.startswith(f'{phone}/Watch/') and p.count('/') == 4 and p.endswith('.app/Info.plist'))
+    require(len(watches) == 1, 'Expected one embedded watchOS companion')
+    watch = str(PurePosixPath(watches[0]).parent)
+    widgets = sorted(p for p in files if p.startswith(f'{watch}/PlugIns/') and p.count('/') == 6 and p.endswith('.appex/Info.plist'))
+    require(len(widgets) == 1, 'Expected one watchOS WidgetKit extension')
+    widget = str(PurePosixPath(widgets[0]).parent)
+
+    def info(bundle):
+        return plistlib.loads(ipa.read(f'{bundle}/Info.plist'))
+
+    phone_info, watch_info, widget_info = map(info, (phone, watch, widget))
+    bid = 'com.jombazi.notts.watchtest'
+    for bundle, props, identifier, platform in (
+        (phone, phone_info, bid, 'iPhoneOS'),
+        (watch, watch_info, bid + '.watchkitapp', 'WatchOS'),
+        (widget, widget_info, bid + '.watchkitapp.widget', 'WatchOS'),
+    ):
+        require(props['CFBundleIdentifier'] == identifier, f'Wrong bundle ID: {bundle}')
+        require(props['CFBundleSupportedPlatforms'] == [platform], f'Wrong device platform: {bundle}')
+        require(props['CFBundleVersion'] == '12' and props['CFBundleShortVersionString'] == '4.8', f'Wrong test version: {bundle}')
+        binary = ipa.read(f'{bundle}/{props["CFBundleExecutable"]}')
+        require(struct.unpack_from('>I', binary)[0] in (0xcafebabe, 0xcafebabf, 0xcffaedfe, 0xcefaedfe), f'Invalid device executable: {bundle}')
+    require(watch_info.get('WKCompanionAppBundleIdentifier') == bid, 'Incorrect Watch companion link')
+    require(widget_info.get('NSExtension', {}).get('NSExtensionPointIdentifier') == 'com.apple.widgetkit-extension', 'Missing WidgetKit registration')
+    for props, expected in ((phone_info, 'nottswatchtest'), (watch_info, 'nottswatch')):
+        schemes = {scheme for entry in props.get('CFBundleURLTypes', []) for scheme in entry.get('CFBundleURLSchemes', [])}
+        require(schemes == {expected}, f'Routing is not isolated for {props["CFBundleIdentifier"]}')
+    require(f'{phone}/PlugIns/Widget.appex/Info.plist' in files and f'{phone}/PlugIns/Share.appex/Info.plist' in files,
+            'Existing iPhone extensions are missing')
+    require(f'{phone}/Assets.car' in files and f'{watch}/Assets.car' in files, 'Missing app icon assets')
+    require(not any(p.endswith(('/embedded.mobileprovision', '/embedded.provisionprofile')) for p in files), 'Unexpected device provisioning in public IPA')
+    print('Verified Notts Watch test 4.8 (12): iPhone app, Watch companion, WidgetKit extension, icons and matching bundle IDs')

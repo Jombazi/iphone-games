@@ -35,6 +35,11 @@ enum SharedGroup {
 
 /// A note is free text. Lines starting with `- [ ]` or `- [x]` are checklist items.
 enum Pin {
+    #if NOTTS_WATCH_TEST
+    static let scheme = "nottswatchtest"
+    #else
+    static let scheme = "notts"
+    #endif
     static let maxText = 1000   // keeps the Live Activity data under Apple's 4 KB limit
     static let open = "- [ ] ", done = "- [x] "
 
@@ -50,7 +55,7 @@ enum Pin {
     /// Where tapping a Live Activity goes: the source note if it has one, else the pin in LivePin.
     static func tapURL(source: String?, id: String) -> URL? {
         var parts = URLComponents()
-        parts.scheme = "notts"
+        parts.scheme = scheme
         if let source, !source.isEmpty {
             parts.host = "go"
             parts.queryItems = [URLQueryItem(name: "url", value: source)]
@@ -63,7 +68,7 @@ enum Pin {
 
     /// Parses `livepin://new`, `pin?text=…[&image=…|&img=…]&x-success=…`, `unpin[?source=…]`, `go?url=…` and `show?id=…`.
     static func link(_ url: URL) -> (action: Action, back: URL?)? {
-        guard url.scheme == "notts", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        guard url.scheme == scheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         let query = parts.queryItems ?? []
         let back = query.first { $0.name == "x-success" }?.value.flatMap(URL.init(string:))
         switch url.host {
@@ -85,7 +90,7 @@ enum Pin {
             return (.unpin(source: source?.isEmpty == false ? source : nil), back)
         case "go":   // tapping a Live Activity pinned from another app (e.g. an Obsidian note)
             guard let target = query.first(where: { $0.name == "url" })?.value.flatMap(URL.init(string:)),
-                  target.scheme != "notts" else { return nil }
+                  target.scheme != scheme else { return nil }
             return (.go(target), nil)
         case "show": // tapping a Live Activity pinned in LivePin
             guard let id = query.first(where: { $0.name == "id" })?.value else { return nil }

@@ -540,7 +540,9 @@ struct EditorScreen: View {
             .onChange(of: phase) {
                 switch phase {
                 case .active: model.returned()
-                case .background: inactiveAt = Date(); model.leave()
+                case .background:
+                    inactiveAt = Date(); model.leave()
+                    Task { await model.flush(); live.refreshWatchPins(from: model.notes) }
                 default: Task { await model.flush() }
                 }
             }
@@ -558,7 +560,7 @@ struct EditorScreen: View {
     }
     private var panels: some View {
         NottsPanels(libraryOpen: $showLibrary, onDragStart: { libraryVisible = true }, onSettle: librarySettled) {
-            LibraryScreen(model: model, visible: libraryVisible, pinned: live.activeIDs, hasPins: !live.pins.isEmpty,
+            LibraryScreen(model: model, visible: libraryVisible, pinned: live.pinIDs, hasPins: !live.displayedPins.isEmpty,
                           close: { closeLibrary(typing: model.selected == nil && prefs.newNoteKeyboard) },
                           open: { note in if model.selected != note.id { model.open(note) }; closeLibrary(typing: false) },
                           newNote: { model.newNote(); closeLibrary(typing: prefs.newNoteKeyboard) },
@@ -609,7 +611,7 @@ struct EditorScreen: View {
     }
     @ViewBuilder private var noteMenu: some View {
         if let note = current {
-            let marked = model.bookmarks.contains(note.path), pinned = live.activeIDs.contains(note.id.uuidString)
+            let marked = model.bookmarks.contains(note.path), pinned = live.pinIDs.contains(note.id.uuidString)
             ControlGroup {
                 Button { model.bookmark(note) } label: { Label(marked ? "Remove bookmark" : "Add bookmark", systemImage: marked ? "bookmark.slash" : "bookmark") }
                 Button { togglePin(note) } label: { Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") }
@@ -663,7 +665,7 @@ struct EditorScreen: View {
         }
     }
     private func togglePin(_ note: VaultNote) {
-        if live.activeIDs.contains(note.id.uuidString) { live.unpin(note.id.uuidString); return }
+        if live.pinIDs.contains(note.id.uuidString) { live.unpin(note.id.uuidString); return }
         Task {
             await model.flush()
             do { try await live.pin(note, source: nil, imageData: await model.pinPhoto(for: note)) }
@@ -735,11 +737,13 @@ struct EditorScreen: View {
     }
     private func reconcileAndSync() async {
         guard await reconcile(updateEditor: true) else { return }
+        live.refreshWatchPins(from: model.notes)
         // Never send the login to an address that is still being typed; closing Settings syncs.
         guard !model.settingsOpen else { return }
         if prefs.syncSeconds > 0 {
             // On its own, so typing or leaving the app doesn't break it off halfway.
             await Task { await model.sync() }.value
+            live.refreshWatchPins(from: model.notes)
         }
         for note in model.notes where live.activeIDs.contains(note.id.uuidString) { await live.refresh(note) }
         await loadInlineImages()
