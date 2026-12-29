@@ -131,8 +131,11 @@ private struct ServerState: Decodable {
         let file = app.cells.matching(NSPredicate(format: "label CONTAINS 'sample' OR identifier CONTAINS 'sample'")).firstMatch
         let open = app.buttons["Open"]
         let place = app.cells["\(folder), Container"] // the picker opens on the list of app folders
-        if place.waitForExistence(timeout: 20) { place.tap() }
-        let found = file.waitForExistence(timeout: 15)
+        var found = file.waitForExistence(timeout: 8)
+        for _ in 0..<6 where !found { // a tap while the list is still loading is lost
+            if place.exists { place.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+            found = file.waitForExistence(timeout: 5)
+        }
         shot("7-picker")
         XCTAssertTrue(found, app.debugDescription)
         file.tap()
