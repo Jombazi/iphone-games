@@ -131,4 +131,20 @@ private struct ServerState: Decodable {
         XCTAssertTrue(sent == [first[1]] || (sent.isEmpty && boxText == first[1]), "sent \(sent), box \(boxText)")
         print("FALLBACK:", sent.isEmpty ? "text left in the box" : "Send button")
     }
+
+    func testSecondCopyKeepsItsKeychainApart() throws {
+        let second = XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.second")
+        func open(_ copy: XCUIApplication, _ report: String) throws {
+            _ = try get("reset")
+            copy.launch()
+            try wait(report) { try server().reports.contains(report) }
+            copy.terminate()
+        }
+        try launch()
+        try wait("the first copy saves") { try server().reports.contains("keychain 0 0 saved") }
+        app.terminate()
+        try open(second, "second had none, shared has saved")
+        try open(second, "second had other, shared has saved")
+        try open(app, "first had saved, shared has saved")
+    }
 }

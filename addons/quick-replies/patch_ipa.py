@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Put QuickReplies.dylib into an app: patch_ipa.py binary <app-binary>
-                                      patch_ipa.py ipa <in.ipa> <dylib> <out.ipa> <bundle-id> <name>
+                                      patch_ipa.py ipa <in.ipa> <dylib> <out.ipa> <bundle-id> <name> [Key=Value ...]
 
 The app's machine code is not changed. The dylib is added to the list of libraries
 to load, and a few imported functions are pointed at it. The result is unsigned.
@@ -84,7 +84,8 @@ def patch_binary(data: bytes) -> bytes:
     return bytes(out)
 
 
-def patch_ipa(source: Path, dylib: Path, target: Path, bundle: str, title: str) -> None:
+def patch_ipa(source: Path, dylib: Path, target: Path, bundle: str, title: str,
+              extra: dict[str, str]) -> None:
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         with zipfile.ZipFile(source) as archive:
@@ -98,6 +99,7 @@ def patch_ipa(source: Path, dylib: Path, target: Path, bundle: str, title: str) 
         info["CFBundleName"] = info["CFBundleDisplayName"] = title
         # Links and sharing stay with the original app; its extensions need its own signature.
         info.pop("CFBundleURLTypes", None)
+        info.update(extra)
         (app / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
         for name in ("PlugIns", "_CodeSignature", "SC_Info", "Watch"):
             shutil.rmtree(app / name, ignore_errors=True)
@@ -120,7 +122,8 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "binary":
         file = Path(sys.argv[2])
         file.write_bytes(patch_binary(file.read_bytes()))
-    elif len(sys.argv) == 7 and sys.argv[1] == "ipa":
-        patch_ipa(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5], sys.argv[6])
+    elif len(sys.argv) >= 7 and sys.argv[1] == "ipa":
+        patch_ipa(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5], sys.argv[6],
+                  dict(pair.split("=", 1) for pair in sys.argv[7:]))
     else:
         raise SystemExit(__doc__)

@@ -128,6 +128,7 @@ simctl("boot", DEVICE, check=False)
 simctl("bootstatus", DEVICE, "-b")
 simctl("keychain", DEVICE, "add-root-cert", str(ca))
 simctl("install", DEVICE, APP)
+simctl("install", DEVICE, str(Path(APP).with_name("Second.app")))
 
 work = Path(tempfile.mkdtemp()).resolve() / "ui"
 shutil.copytree(Path(__file__).resolve().parent / "ui", work)

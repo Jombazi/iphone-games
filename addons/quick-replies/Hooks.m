@@ -143,9 +143,23 @@ static void hookRequests(void) {
 // MARK: A re-signed copy has no access to the original app's keychain or shared folder.
 // Use this copy's own instead.
 
-static CFDictionaryRef ownKeychain(CFDictionaryRef query) CF_RETURNS_RETAINED {
+/// Copies signed with one certificate share a keychain. A second copy marked HQRPrivateKeychain
+/// in its Info.plist keeps its items under its own bundle ID, away from the first copy's.
+static NSString *keychainPrefix;
+
+static CFMutableDictionaryRef withoutGroup(CFDictionaryRef query) CF_RETURNS_RETAINED {
     CFMutableDictionaryRef copy = CFDictionaryCreateMutableCopy(NULL, 0, query);
     CFDictionaryRemoveValue(copy, kSecAttrAccessGroup);
+    return copy;
+}
+
+static CFDictionaryRef ownKeychain(CFDictionaryRef query) CF_RETURNS_RETAINED {
+    CFMutableDictionaryRef copy = withoutGroup(query);
+    if (keychainPrefix) {
+        NSString *service = (__bridge NSString *)CFDictionaryGetValue(copy, kSecAttrService);
+        NSString *own = [keychainPrefix stringByAppendingString:service ?: @""];
+        CFDictionarySetValue(copy, kSecAttrService, (__bridge CFStringRef)own);
+    }
     return copy;
 }
 
@@ -164,7 +178,7 @@ __attribute__((visibility("default"))) OSStatus hqrItemCopyMatching(CFDictionary
 }
 
 __attribute__((visibility("default"))) OSStatus hqrItemUpdate(CFDictionaryRef query, CFDictionaryRef changes) {
-    CFDictionaryRef own = ownKeychain(query), ownChanges = ownKeychain(changes);
+    CFDictionaryRef own = ownKeychain(query), ownChanges = withoutGroup(changes);
     OSStatus status = SecItemUpdate(own, ownChanges);
     CFRelease(own);
     CFRelease(ownChanges);
@@ -193,6 +207,8 @@ __attribute__((constructor)) static void start(void) {
     @autoreleasepool {
         servers = [NSMutableDictionary dictionary];
         sessions = [NSHashTable weakObjectsHashTable];
+        if ([[NSBundle.mainBundle objectForInfoDictionaryKey:@"HQRPrivateKeychain"] boolValue])
+            keychainPrefix = [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@"|"];
         hookRequests();
         Method container = class_getInstanceMethod(NSFileManager.class,
                                                    @selector(containerURLForSecurityApplicationGroupIdentifier:));

@@ -141,9 +141,23 @@ struct ChatView: View {
             await signIn()
             let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "test", kSecAttrAccount: "test",
                                          kSecAttrAccessGroup: "OTHERTEAM.other.app"]
+            let second = Bundle.main.bundleIdentifier?.hasSuffix(".second") == true
+            func saved(_ copy: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus, group: Bool) -> String {
+                var query = item
+                if !group { query[kSecAttrAccessGroup] = nil }
+                query[kSecReturnData] = true
+                var result: CFTypeRef?
+                return copy(query as CFDictionary, &result) == 0 ? String(decoding: result as! Data, as: UTF8.self) : "none"
+            }
+            // The system's own function, not the add-on's, to see what the two copies really share.
+            typealias Copy = @convention(c) (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+            let system = unsafeBitCast(dlsym(dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW),
+                                             "SecItemCopyMatching"), to: Copy.self)
+            let before = "\(second ? "second" : "first") had \(saved(SecItemCopyMatching, group: true)), "
+                + "shared has \(saved(system, group: false))"
             SecItemDelete(item as CFDictionary)
             var new = item
-            new[kSecValueData] = Data("saved".utf8)
+            new[kSecValueData] = Data((second ? "other" : "saved").utf8)
             let added = SecItemAdd(new as CFDictionary, nil)
             var query = item
             query[kSecReturnData] = true
@@ -151,6 +165,7 @@ struct ChatView: View {
             let read = SecItemCopyMatching(query as CFDictionary, &result)
             keychain = "keychain \(added) \(read) \((result as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "-")"
             await session.post("/api/report", keychain)
+            await session.post("/api/report", before)
             let folder = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.other.app")
             await session.post("/api/report", "folder \(folder == nil ? "missing" : "ok")")
         }
