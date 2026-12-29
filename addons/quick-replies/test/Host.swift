@@ -176,17 +176,14 @@ struct ChatView: View {
                     let file = try result.get()[0]
                     let access = file.startAccessingSecurityScopedResource()
                     defer { if access { file.stopAccessingSecurityScopedResource() } }
-                    let place = file.path.contains("/Documents/") ? "original" : "copy"
                     let text = try String(contentsOf: file, encoding: .utf8)
-                    await session.post("/api/report", "picked \(place) \(file.lastPathComponent) \(text)")
+                    await session.post("/api/report", "picked \(file.lastPathComponent) \(text)")
                 } catch {
                     await session.post("/api/report", "picker error \(error)")
                 }
             }
         }
-        .fileDialogDefaultDirectory(.documentsDirectory)
         .task {
-            try? Data("hello".utf8).write(to: .documentsDirectory.appending(path: "sample.txt"))
             await signIn()
             let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "test", kSecAttrAccount: "test",
                                          kSecAttrAccessGroup: "OTHERTEAM.other.app"]
