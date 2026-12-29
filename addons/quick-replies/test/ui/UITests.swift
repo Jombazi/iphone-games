@@ -120,7 +120,7 @@ private struct ServerState: Decodable {
     }
 
     /// Picks sample.txt in the Files picker and returns what the app received.
-    private func pick(in app: XCUIApplication) throws -> String {
+    private func pick(in app: XCUIApplication, folder: String) throws -> String {
         continueAfterFailure = false
         app.terminate()
         _ = try get("reset")
@@ -130,7 +130,9 @@ private struct ServerState: Decodable {
         app.buttons["Files"].tap()
         let file = app.cells.matching(NSPredicate(format: "label CONTAINS 'sample' OR identifier CONTAINS 'sample'")).firstMatch
         let open = app.buttons["Open"]
-        let found = file.waitForExistence(timeout: 30)
+        let place = app.cells["\(folder), Container"] // the picker opens on the list of app folders
+        if place.waitForExistence(timeout: 20) { place.tap() }
+        let found = file.waitForExistence(timeout: 15)
         shot("7-picker")
         XCTAssertTrue(found, app.debugDescription)
         file.tap()
@@ -151,11 +153,11 @@ private struct ServerState: Decodable {
     }
 
     func testPickedFileArrivesAsACopy() throws {
-        XCTAssertEqual(try pick(in: app), "picked copy sample.txt hello")
+        XCTAssertEqual(try pick(in: app, folder: "Host"), "picked copy sample.txt hello")
     }
 
     func testWithoutTheAddOnThePickerReturnsTheOriginal() throws {
-        XCTAssertEqual(try pick(in: XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.plain")),
+        XCTAssertEqual(try pick(in: XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.plain"), folder: "Plain"),
                        "picked original sample.txt hello")
     }
 
