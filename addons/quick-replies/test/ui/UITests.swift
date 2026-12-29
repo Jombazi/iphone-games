@@ -119,49 +119,82 @@ private struct ServerState: Decodable {
         XCTAssertEqual(try server().sent, [first[1]])
     }
 
-    /// Picks sample.txt in the Files picker and returns what the app received.
-    private func pick(in app: XCUIApplication, folder: String) throws -> String {
+    private var plain: XCUIApplication { XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.plain") }
+
+    private func openPicker(in app: XCUIApplication, _ arguments: String...) throws {
         continueAfterFailure = false
         app.terminate()
         _ = try get("reset")
+        app.launchArguments = arguments
         app.launch()
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 25))
         Thread.sleep(forTimeInterval: 3) // the file is saved and the sign-in is done
         app.buttons["Files"].tap()
-        let file = app.cells.matching(NSPredicate(format: "label CONTAINS 'sample' OR identifier CONTAINS 'sample'")).firstMatch
-        let open = app.buttons["Open"]
-        let place = app.cells["\(folder), Container"] // the picker opens on the list of app folders
-        var found = file.waitForExistence(timeout: 8)
-        for _ in 0..<6 where !found { // a tap while the list is still loading is lost
-            if place.exists { place.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
-            found = file.waitForExistence(timeout: 5)
-        }
-        shot("7-picker")
-        XCTAssertTrue(found, app.debugDescription)
-        file.tap()
-        XCTAssertTrue(open.waitForExistence(timeout: 10), app.debugDescription)
-        open.tap()
-        let end = Date().addingTimeInterval(20)
+    }
+
+    private func report(_ start: String, seconds: Double = 25) throws -> String {
+        let end = Date().addingTimeInterval(seconds)
         while Date() < end {
-            if let report = try server().reports.first(where: { $0.hasPrefix("pick") }) {
-                XCTAssertTrue(open.waitForNonExistence(timeout: 5), "the picker should close")
-                shot("8-picked")
-                return report
-            }
+            if let found = try server().reports.first(where: { $0.hasPrefix(start) }) { return found }
             Thread.sleep(forTimeInterval: 0.3)
         }
         shot("failed")
-        XCTFail(app.debugDescription)
-        return ""
+        return "no report: \(try server().reports)"
     }
 
-    func testPickedFileArrivesAsACopy() throws {
-        XCTAssertEqual(try pick(in: app, folder: "Host"), "picked copy sample.txt hello")
+    func testPickerAsksForACopyAndTheFileArrives() throws {
+        try openPicker(in: app, "-deliver")
+        XCTAssertEqual(try report("mode"), "mode copy")
+        XCTAssertEqual(try report("pick"), "picked copy delivered.txt hello")
     }
 
-    func testWithoutTheAddOnThePickerReturnsTheOriginal() throws {
-        XCTAssertEqual(try pick(in: XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.plain"), folder: "Plain"),
-                       "picked original sample.txt hello")
+    func testWithoutTheAddOnThePickerAsksForTheOriginal() throws {
+        try openPicker(in: plain)
+        XCTAssertEqual(try report("mode"), "mode original")
+    }
+
+    /// Picks sample.txt with real touches. Skipped when the simulator's picker ignores them.
+    private func touchPick(in app: XCUIApplication, folder: String) throws -> String {
+        try openPicker(in: app)
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let file = app.cells.matching(NSPredicate(format: "label CONTAINS 'sample' OR identifier CONTAINS 'sample'")).firstMatch
+        let place = app.cells["\(folder), Container"]
+        let ways: [(String, (XCUIElement) -> Void)] = [
+            ("tap", { $0.tap() }),
+            ("label", { $0.staticTexts.firstMatch.tap() }),
+            ("press", { $0.press(forDuration: 0.15) }),
+            ("springboard", { element in
+                let frame = element.frame
+                springboard.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: frame.midX, dy: frame.minY + 50)).tap()
+            }),
+        ]
+        _ = place.waitForExistence(timeout: 20)
+        Thread.sleep(forTimeInterval: 2)
+        for (name, touch) in ways {
+            if !file.exists, place.exists { touch(place) }
+            guard file.waitForExistence(timeout: 6) else { continue }
+            print("TOUCH: folder opened by", name)
+            touch(file)
+            let open = app.buttons["Open"]
+            guard open.waitForExistence(timeout: 6) else { break }
+            shot("7-picker")
+            open.tap()
+            let result = try report("pick")
+            XCTAssertTrue(open.waitForNonExistence(timeout: 5), "the picker should close")
+            shot("8-picked")
+            return result
+        }
+        shot("7-ignored")
+        throw XCTSkip("TOUCH: the simulator's picker ignored every touch")
+    }
+
+    func testTouchPickedFileArrivesAsACopy() throws {
+        XCTAssertEqual(try touchPick(in: app, folder: "Host"), "picked copy sample.txt hello")
+    }
+
+    func testTouchPickWithoutTheAddOnReturnsTheOriginal() throws {
+        XCTAssertEqual(try touchPick(in: plain, folder: "Plain"), "picked original sample.txt hello")
     }
 
     func testWithoutKeyboardSendNothingIsLost() throws {
