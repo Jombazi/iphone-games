@@ -64,10 +64,12 @@ def applog(device, last='3m'):
 
 def start(device, bundle, *args):
     # The simulator now and then refuses to open an app that has just been closed.
-    for _ in range(10):
-        if subprocess.run(['xcrun', 'simctl', 'launch', device, bundle, *args], capture_output=True, timeout=120).returncode == 0: return
+    for _ in range(20):
+        done = subprocess.run(['xcrun', 'simctl', 'launch', device, bundle, *args], capture_output=True, text=True, timeout=120)
+        if done.returncode == 0: return
         time.sleep(3)
-    sys.exit(f'{bundle} did not start')
+    print(sim('spawn', device, 'log', 'show', '--last', '1m', '--style', 'compact', '--predicate', f'eventMessage CONTAINS "{bundle}"', check=False)[-3000:])
+    sys.exit(f'{bundle} did not start: {done.stderr}')
 
 
 def launch():
