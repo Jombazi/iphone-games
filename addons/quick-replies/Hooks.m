@@ -1,5 +1,6 @@
 #import "Hooks.h"
 #import <Security/Security.h>
+#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
 @implementation HQRServer
@@ -189,6 +190,16 @@ static NSURL *hookedContainer(NSFileManager *self, SEL command, NSString *group)
     return own;
 }
 
+// MARK: iOS gives a re-signed copy no access to the original of a picked file: Open does nothing.
+// Every file picker asks for a copy instead.
+
+typedef id (*InitPicker)(__attribute__((ns_consumed)) id, SEL, NSArray *, BOOL) NS_RETURNS_RETAINED;
+static InitPicker originalPicker;
+
+static id hookedPicker(__attribute__((ns_consumed)) id self, SEL command, NSArray *types, BOOL asCopy) NS_RETURNS_RETAINED {
+    return originalPicker(self, command, types, YES);
+}
+
 __attribute__((constructor)) static void start(void) {
     @autoreleasepool {
         servers = [NSMutableDictionary dictionary];
@@ -198,5 +209,9 @@ __attribute__((constructor)) static void start(void) {
                                                    @selector(containerURLForSecurityApplicationGroupIdentifier:));
         originalContainer = (NSURL *(*)(id, SEL, NSString *))method_getImplementation(container);
         method_setImplementation(container, (IMP)hookedContainer);
+        Method picker = class_getInstanceMethod(UIDocumentPickerViewController.class,
+                                                @selector(initForOpeningContentTypes:asCopy:));
+        originalPicker = (InitPicker)method_getImplementation(picker);
+        method_setImplementation(picker, (IMP)hookedPicker);
     }
 }

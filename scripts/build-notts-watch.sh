@@ -14,7 +14,7 @@ test -d "$widget"
 python3 - "$work/watch-entitlements.plist" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], 'wb') as f:
-    plistlib.dump({'com.apple.security.application-groups': ['group.com.jombazi.notts.watchtest']}, f)
+    plistlib.dump({'com.apple.security.application-groups': ['group.com.jombazi.notts']}, f)
 PY
 codesign --force --sign - --timestamp=none --entitlements "$work/watch-entitlements.plist" --generate-entitlement-der "$widget"
 codesign --force --sign - --timestamp=none --entitlements "$work/watch-entitlements.plist" --generate-entitlement-der "$watch"

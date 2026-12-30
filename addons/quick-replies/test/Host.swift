@@ -3,6 +3,7 @@ import Observation
 import Security
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 let typed = "http://127.0.0.1:8765" // what the user enters; it only redirects
 let base = "https://127.0.0.1:8766"
@@ -104,10 +105,35 @@ struct Box: UIViewRepresentable {
 
 struct Slots { var accessory: AnyView? }
 
+extension UIViewController {
+    /// The Files picker that SwiftUI is showing.
+    var picker: UIDocumentPickerViewController? {
+        if let found = self as? UIDocumentPickerViewController { return found }
+        return (children + [presentedViewController].compactMap { $0 }).lazy.compactMap(\.picker).first
+    }
+}
+
 struct ChatView: View {
     @State var session = ChatSession()
     @State var text = ""
     @State var keychain = ""
+    @State var picking = false
+
+    /// Reports whether the open picker asks for a copy, then with -deliver hands it a file as iOS does after Open.
+    func checkPicker() async {
+        for _ in 0..<50 {
+            try? await Task.sleep(for: .milliseconds(300))
+            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            guard let picker = windows.compactMap({ $0.rootViewController?.picker }).first else { continue }
+            await session.post("/api/report", "mode \(picker.documentPickerMode == .import ? "copy" : "original")")
+            guard ProcessInfo.processInfo.arguments.contains("-deliver") else { return }
+            let file = URL.temporaryDirectory.appending(path: "delivered.txt")
+            try? Data("hello".utf8).write(to: file)
+            picker.delegate?.documentPicker?(picker, didPickDocumentsAt: [file])
+            return
+        }
+        await session.post("/api/report", "mode missing")
+    }
 
     func submit() {
         guard !text.isEmpty else { return }
@@ -124,7 +150,13 @@ struct ChatView: View {
                     Text($1).frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
             }
-            Text(keychain).font(.caption)
+            HStack {
+                Text(keychain).font(.caption)
+                Button("Files") {
+                    picking = true
+                    Task { await checkPicker() }
+                }
+            }
             if session.isResponding { Text("answering").font(.caption) }
             slots.accessory
             HStack {
@@ -137,6 +169,20 @@ struct ChatView: View {
             .padding(.horizontal, 12)
         }
         .preferredColorScheme(.dark)
+        // The same picker as in the real app's message box.
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            Task {
+                do {
+                    let file = try result.get()[0]
+                    let access = file.startAccessingSecurityScopedResource()
+                    defer { if access { file.stopAccessingSecurityScopedResource() } }
+                    let text = try String(contentsOf: file, encoding: .utf8)
+                    await session.post("/api/report", "picked \(file.lastPathComponent) \(text)")
+                } catch {
+                    await session.post("/api/report", "picker error \(error)")
+                }
+            }
+        }
         .task {
             await signIn()
             let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "test", kSecAttrAccount: "test",

@@ -50,7 +50,7 @@ enum Pin {
     /// An image sent with a pin: a file already saved in the shared folder, or image bytes.
     enum Attachment: Equatable { case file(String), data(Data) }
 
-    enum Action: Equatable { case compose, pin(String, image: Attachment?), unpin(source: String?), go(URL), show(String) }
+    enum Action: Equatable { case compose, save(String, image: Attachment?), pin(String, image: Attachment?), unpin(source: String?), go(URL), show(String) }
 
     /// Where tapping a Live Activity goes: the source note if it has one, else the pin in LivePin.
     static func tapURL(source: String?, id: String) -> URL? {
@@ -74,7 +74,7 @@ enum Pin {
         switch url.host {
         case "new":
             return (.compose, nil)
-        case "pin":   // `image=<saved file>` (share sheet) or `img=<base64>` (Obsidian)
+        case "save", "pin":   // `save` (share sheet) only makes a note; `image=<saved file>` or `img=<base64>`
             let text = query.first(where: { $0.name == "text" })?.value ?? ""
             var image: Attachment?
             if let name = query.first(where: { $0.name == "image" })?.value, PinImage.validName(name) {
@@ -84,7 +84,7 @@ enum Pin {
                 image = .data(data)
             }
             guard image != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return (.pin(text, image: image), back)
+            return (url.host == "save" ? .save(text, image: image) : .pin(text, image: image), back)
         case "unpin":   // with `source`, only the pin from that note; otherwise all pins
             let source = query.first(where: { $0.name == "source" })?.value
             return (.unpin(source: source?.isEmpty == false ? source : nil), back)

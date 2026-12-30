@@ -3,7 +3,7 @@ import SwiftUI
 
 /// FlareStore may replace the App Group at signing time. Use the group both nested targets can open.
 enum WatchPinStore {
-    private static let hint = "group.com.jombazi.notts.watchtest"
+    private static let hint = "group.com.jombazi.notts"
     static let file: URL? = {
         let bundle = Bundle.main.bundleURL
         let app = bundle.pathExtension == "appex" ? bundle.deletingLastPathComponent().deletingLastPathComponent() : bundle

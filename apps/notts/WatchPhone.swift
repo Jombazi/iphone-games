@@ -5,7 +5,7 @@ import OSLog
 
 /// Watch Connectivity queues a file when the Watch is offline, without a message-size limit on notes.
 @MainActor final class WatchPhone: NSObject, WCSessionDelegate {
-    private static let log = Logger(subsystem: "com.jombazi.notts.watchtest", category: "WatchConnectivity")
+    private static let log = Logger(subsystem: "com.jombazi.nottswatchtest", category: "WatchConnectivity")
     private static let spool = URL.applicationSupportDirectory.appendingPathComponent("WatchTransfers", isDirectory: true)
     static let file = URL.applicationSupportDirectory.appendingPathComponent(WatchPins.filename)
     private var latest = WatchPins()

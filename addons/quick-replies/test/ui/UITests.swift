@@ -119,6 +119,39 @@ private struct ServerState: Decodable {
         XCTAssertEqual(try server().sent, [first[1]])
     }
 
+    private var plain: XCUIApplication { XCUIApplication(bundleIdentifier: "com.jombazi.quickreplies.plain") }
+
+    private func openPicker(in app: XCUIApplication, _ arguments: String...) throws {
+        continueAfterFailure = false
+        app.terminate()
+        _ = try get("reset")
+        app.launchArguments = arguments
+        app.launch()
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 25))
+        app.buttons["Files"].tap()
+    }
+
+    private func report(_ start: String, seconds: Double = 25) throws -> String {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if let found = try server().reports.first(where: { $0.hasPrefix(start) }) { return found }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        shot("failed")
+        return "no report: \(try server().reports)"
+    }
+
+    func testPickerAsksForACopyAndTheFileArrives() throws {
+        try openPicker(in: app, "-deliver")
+        XCTAssertEqual(try report("mode"), "mode copy")
+        XCTAssertEqual(try report("pick"), "picked delivered.txt hello")
+    }
+
+    func testWithoutTheAddOnThePickerAsksForTheOriginal() throws {
+        try openPicker(in: plain)
+        XCTAssertEqual(try report("mode"), "mode original")
+    }
+
     func testWithoutKeyboardSendNothingIsLost() throws {
         try launch("-noKeyboardSend", "-bearer")
         try wait("replies appear") { shows(first) }

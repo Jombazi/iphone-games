@@ -194,7 +194,7 @@ import UniformTypeIdentifiers
         var result: UUID?
         switch link.action {
         case .compose: break
-        case .pin(let text, let attachment):
+        case .save(let text, let attachment), .pin(let text, let attachment):
             let data: Data?
             switch attachment {
             case .data(let value): data = value
@@ -216,7 +216,7 @@ import UniformTypeIdentifiers
             let folder = UserDefaults.standard.string(forKey: "newNoteFolder") ?? ""
             let note = VaultNote(id: id, path: NoteNaming.join(folder, "\(id.uuidString).md"), text: body, titled: true)
             try await store.saveCapture(note)
-            try await pin(note, source: link.back, imageData: data)
+            if case .pin = link.action { try await pin(note, source: link.back, imageData: data) }
             result = id
         case .unpin(let source): try await remove(where: { source == nil || $0.source == source })
         case .go(let target): _ = await UIApplication.shared.open(target)

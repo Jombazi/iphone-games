@@ -27,7 +27,7 @@ with ZipFile(sys.argv[1]) as ipa:
         return plistlib.loads(ipa.read(f'{bundle}/Info.plist'))
 
     phone_info, watch_info, widget_info = map(info, (phone, watch, widget))
-    bid = 'com.jombazi.notts.watchtest'
+    bid = 'com.jombazi.nottswatchtest'
     for bundle, props, identifier, platform in (
         (phone, phone_info, bid, 'iPhoneOS'),
         (watch, watch_info, bid + '.watchkitapp', 'WatchOS'),
@@ -38,6 +38,16 @@ with ZipFile(sys.argv[1]) as ipa:
         require(props['CFBundleVersion'] == '12' and props['CFBundleShortVersionString'] == '4.8', f'Wrong test version: {bundle}')
         binary = ipa.read(f'{bundle}/{props["CFBundleExecutable"]}')
         require(struct.unpack_from('>I', binary)[0] in (0xcafebabe, 0xcafebabf, 0xcffaedfe, 0xcefaedfe), f'Invalid device executable: {bundle}')
+    # Series 4 to 8 run arm64_32 (cputype 0x0200000c); without that slice the app can't install there.
+    for bundle, props in ((watch, watch_info), (widget, widget_info)):
+        binary = ipa.read(f'{bundle}/{props["CFBundleExecutable"]}')
+        if struct.unpack_from('>I', binary)[0] == 0xcafebabe:
+            kinds = {struct.unpack_from('>I', binary, 8 + 20 * i)[0] for i in range(struct.unpack_from('>I', binary, 4)[0])}
+        else:
+            kinds = {struct.unpack_from('<I', binary, 4)[0]}
+        require(0x0200000c in kinds, f'No arm64_32 slice: {bundle} {[hex(k) for k in kinds]}')
+        require('MinimumOSVersion' in props and props.get('UIDeviceFamily') == [4], f'Incomplete Watch plist: {bundle}')
+    require(not any(p.endswith('.dylib') for p in files), 'Unexpected dylib in the package')
     require(watch_info.get('WKCompanionAppBundleIdentifier') == bid, 'Incorrect Watch companion link')
     require(widget_info.get('NSExtension', {}).get('NSExtensionPointIdentifier') == 'com.apple.widgetkit-extension', 'Missing WidgetKit registration')
     for props, expected in ((phone_info, 'nottswatchtest'), (watch_info, 'nottswatch')):

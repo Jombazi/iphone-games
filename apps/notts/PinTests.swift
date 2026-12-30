@@ -100,6 +100,10 @@ struct PinTests {
         let arabic = Pin.clean(String(repeating: "م", count: 70) + "\n" + String(repeating: "ع", count: 5000))
         precondition(arabic.utf8.count + obsidian.utf8.count < 3000); print("4KB ok")
         // Images
+        l = Pin.link(URL(string: "notts://save?text=&image=0A1B-2C.jpg")!)
+        precondition(l?.action == .save("", image: .file("0A1B-2C.jpg")), "a shared picture must only be saved")
+        precondition(Pin.link(URL(string: "notts://save?text=Hi")!)?.action == .save("Hi", image: nil), "shared text must only be saved")
+        precondition(Pin.link(URL(string: "notts://save?text=%20")!) == nil); print("sharing saves without a pin")
         l = Pin.link(URL(string: "notts://pin?text=&image=0A1B-2C.jpg")!)
         precondition(l?.action == .pin("", image: .file("0A1B-2C.jpg"))); print("image-only file link ok")
         precondition(Pin.link(URL(string: "notts://pin?text=&image=..%2Fetc.jpg")!) == nil); print("path traversal rejected")

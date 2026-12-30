@@ -49,7 +49,13 @@ xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -O -module
   -Xlinker -headerpad -Xlinker 0x1000 \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$work/entitlements.plist" -o "$app/Host"
 codesign --remove-signature "$app/Host"
+plain="$work/Plain.app" # the same app without the add-on, to show what the add-on changes
+mkdir "$plain"
+cp "$app/Host" "$app/Info.plist" "$plain/"
+plutil -replace CFBundleIdentifier -string com.jombazi.quickreplies.plain "$plain/Info.plist"
+plutil -replace CFBundleName -string Plain "$plain/Info.plist"
+codesign -f -s - "$plain"
 python3 patch_ipa.py binary "$app/Host"
 codesign -f -s - "$app/Frameworks/QuickReplies.dylib"
 codesign -f -s - "$app"
-python3 -u test/run.py "$app" "$PWD/shots"
+python3 -u test/run.py "$app" "$plain" "$PWD/shots"

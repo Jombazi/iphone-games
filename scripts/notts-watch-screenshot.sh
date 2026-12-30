@@ -9,7 +9,7 @@ xcodebuild -quiet -project "$project" -scheme NottsWatch -configuration Debug \
 xcrun simctl boot "$device" || true
 python3 -c 'import subprocess,sys; subprocess.run(["xcrun", "simctl", "bootstatus", sys.argv[1], "-b"], timeout=90, check=True)' "$device"
 xcrun simctl install "$device" "$RUNNER_TEMP/watch-sim-derived/Build/Products/Debug-watchsimulator/NottsWatch.app"
-xcrun simctl launch "$device" com.jombazi.notts.watchtest.watchkitapp -demoWatchPins
+xcrun simctl launch "$device" com.jombazi.nottswatchtest.watchkitapp -demoWatchPins
 sleep 5
 mkdir -p "$RUNNER_TEMP/notts-watch-shots"
 xcrun simctl io "$device" screenshot "$RUNNER_TEMP/notts-watch-shots/watch-demo.png"

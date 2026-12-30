@@ -1,6 +1,6 @@
 {
-  "bundle_id": "com.jombazi.notts.watchtest",
-  "title": "Notts Watch Test",
+  "bundle_id": "com.jombazi.nottswatchtest",
+  "title": "NottsWatch",
   "version": "4.8",
   "watch_test": true,
   "url_schemes": ["nottswatchtest"],

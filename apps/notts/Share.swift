@@ -1,7 +1,7 @@
 import UIKit
 import UniformTypeIdentifiers
 
-/// Share sheet → "LivePin": pins the shared text (or link) and opens LivePin.
+/// Share sheet → "Notts": saves the shared text, link or picture as a note and opens it. It does not pin.
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
@@ -19,16 +19,16 @@ final class ShareViewController: UIViewController {
                 guard let file = PinImage.url(name), (try? data.write(to: file, options: .atomic)) != nil else { return nil }
                 return name
             }
-            if !text.isEmpty || image != nil, let url = ShareViewController.pinURL(text, image: image) { openApp(url) }
+            if !text.isEmpty || image != nil, let url = ShareViewController.noteURL(text, image: image) { openApp(url) }
             try? await Task.sleep(nanoseconds: 300_000_000)
             extensionContext?.completeRequest(returningItems: nil)
         }
     }
 
-    static func pinURL(_ text: String, image: String?) -> URL? {
+    static func noteURL(_ text: String, image: String?) -> URL? {
         var parts = URLComponents()
         parts.scheme = Pin.scheme
-        parts.host = "pin"
+        parts.host = "save"
         parts.queryItems = [URLQueryItem(name: "text", value: text)]
         if let image { parts.queryItems?.append(URLQueryItem(name: "image", value: image)) }
         return parts.url
