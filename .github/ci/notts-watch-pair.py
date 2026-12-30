@@ -139,8 +139,8 @@ assert count('bread') == 1 and count('الحليب') == 1 and len(titles()) == l
 sim('terminate', phone, app)
 time.sleep(3)
 speak('english')
-expect('With Notts closed on the iPhone, a new note is kept on the Watch', lambda: waiting() or count('bread') == 2, 30)
-start(phone, app, '-nottsUITests', '-pairVault', '-speechLanguages', 'en-US,ar-SA')
-expect('It becomes text once Notts runs on the iPhone', lambda: count('bread') == 2 and not waiting(), 240)
+expect('With Notts closed on the iPhone, the Watch starts it and gets the text back', lambda: count('bread') == 2 and not waiting(), 240)
+assert len(titles()) > 150, 'The Watch lost notes'
+shows('bread', 'pair-woken')
 print(sim('spawn', phone, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])
 print('Pair test passed', flush=True)

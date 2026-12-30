@@ -29,7 +29,7 @@ enum NottsSpeech {
     /// Tries each language and keeps the one it is surest of. Nil when there are no words.
     static func text(of url: URL, languages: [String]) async throws -> String? {
         #if targetEnvironment(simulator)
-        if let box = ProcessInfo.processInfo.environment["NOTTS_SPEECH_BOX"] { return try await ask(URL(fileURLWithPath: box), url, languages) }
+        if let box = ProcessInfo.processInfo.environment["NOTTS_SPEECH_BOX"] ?? UserDefaults.standard.string(forKey: "speechBox") { return try await ask(URL(fileURLWithPath: box), url, languages) }
         #endif
         let locales = await locales(languages)
         guard !locales.isEmpty else { throw Missing() }

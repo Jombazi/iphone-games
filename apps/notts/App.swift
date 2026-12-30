@@ -79,8 +79,17 @@ import Security
 
     init() {
         #if targetEnvironment(simulator)
+        let pairVault = FileManager.default.temporaryDirectory.appendingPathComponent("PairVault")
+        if ProcessInfo.processInfo.arguments.contains("-pairVault") {
+            UserDefaults.standard.set(true, forKey: "pairVault")
+            UserDefaults.standard.set(ProcessInfo.processInfo.environment["NOTTS_SPEECH_BOX"], forKey: "speechBox")
+        } else if UserDefaults.standard.bool(forKey: "pairVault"), !ProcessInfo.processInfo.arguments.contains("-nottsUITests") {
+            // Started by the Watch in the pair test, so without arguments.
+            store = VaultStore(directory: pairVault)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("-nottsUITests") {
-            store = VaultStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(ProcessInfo.processInfo.arguments.contains("-pairVault") ? "PairVault" : UUID().uuidString))
+            store = VaultStore(directory: ProcessInfo.processInfo.arguments.contains("-pairVault") ? pairVault : FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
             bookmarks = []; syncedBookmarks = nil; endpoint = ""; username = ""
             Prefs.reset()
             UserDefaults.standard.removeObject(forKey: "sourceMode")
