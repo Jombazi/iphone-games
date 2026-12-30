@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import WidgetKit
 
 /// FlareStore may replace the App Group at signing time. Use the group both nested targets can open.
 enum WatchPinStore {
@@ -48,8 +49,36 @@ struct NottsRibbon: Shape {
 }
 
 extension WatchPin {
-    var bodyText: String {
+    /// The lines under the title.
+    var bodyLines: [String] {
         let lines = text.components(separatedBy: "\n")
-        return lines.first == title ? lines.dropFirst().joined(separator: "\n") : text
+        return lines.first == title ? Array(lines.dropFirst()) : lines
+    }
+    /// A line with a real box instead of the Markdown for one.
+    static func line(_ line: String) -> Text {
+        for (mark, symbol) in [("- [ ] ", "square"), ("- [x] ", "checkmark.square.fill")] where line.hasPrefix(mark) {
+            return Text(Image(systemName: symbol)) + Text(" ") + Text(verbatim: String(line.dropFirst(mark.count)))
+        }
+        return Text(verbatim: line)
+    }
+}
+
+/// The large complication.
+struct PinCard: View {
+    let note: WatchPin?
+    var body: some View {
+        VStack(spacing: 2) {
+            if let note {
+                Text(note.title).font(.headline).lineLimit(1).widgetAccentable()
+                let lines = note.bodyLines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.prefix(2).map(WatchPin.line)
+                if let first = lines.first {
+                    lines.dropFirst().reduce(first) { $0 + Text("\n") + $1 }.font(.caption).lineLimit(2)
+                }
+            } else {
+                Label("No pins", systemImage: "pin.slash").font(.headline)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 }

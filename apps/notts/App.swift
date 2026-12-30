@@ -10,6 +10,9 @@ import Security
     init() {
         // A box ticked on the Lock Screen goes into its note right away, even while Notts is in the background.
         PinStore.carry = { await NotesModel.shared.carryTicks() }
+        // The Watch can start Notts in the background to hand over a dictated note.
+        WatchPhone.received = { Task { await NotesModel.shared.dictated() } }
+        _ = LiveBridge.shared
     }
     var body: some Scene {
         WindowGroup { EditorScreen().environmentObject(model).preferredColorScheme(.dark).tint(Color(Theme.tint)) }
@@ -82,6 +85,8 @@ import Security
             if TestServer.start() { endpoint = TestServer.address; username = "test"; password = "test"; savedPassword = "test" }
             #endif
             if ProcessInfo.processInfo.arguments.contains("-nottsSamples") { addSamples() }
+            for old in WatchInbox.phone.notes() { try? WatchInbox.phone.remove(old.id) }
+            if ProcessInfo.processInfo.arguments.contains("-nottsDictated"), let note = WatchPin(dictated: "Buy bread") { try? WatchInbox.phone.add(note) }
             if ProcessInfo.processInfo.arguments.contains("-nottsCode") {
                 pending = Task {
                     try? await store.save(VaultNote(path: "Commands.md", text: "Commands\n```sh\nls -la\ncd /opt\n```\nUse `git pull` then `git push`\nكلمة السر `abc 123`\nA longer line that goes on to the next one and ends with `docker compose up -d`\nEnd"))
@@ -210,6 +215,41 @@ import Security
     func carryTicks() async {
         await flush()
         do { try await LiveBridge.shared.reconcile(into: store) } catch { self.error = error.localizedDescription }
+    }
+    /// The last notes that came from the Watch, so that one sent twice, or deleted since, isn't made again.
+    var dictatedIDs: [UUID] { (UserDefaults.standard.stringArray(forKey: "dictated") ?? []).compactMap(UUID.init(uuidString:)) }
+    private var taking = false
+    /// Puts notes dictated on the Watch in the vault. True when there were any.
+    @discardableResult func takeDictated() async -> Bool {
+        guard !taking, !demo else { return false }
+        taking = true
+        defer { taking = false }
+        var found = false
+        do {
+            while let new = WatchInbox.phone.notes().first {
+                let known = try await store.notes().contains { $0.id == new.id }
+                if !known, !dictatedIDs.contains(new.id) {
+                    try await store.saveCapture(VaultNote(id: new.id, path: NoteNaming.join(Self.defaultFolder, "\(new.id.uuidString).md"),
+                                                          text: new.text, modified: new.date ?? Date(), titled: true))
+                    found = true
+                }
+                UserDefaults.standard.set((dictatedIDs.map(\.uuidString) + [new.id.uuidString]).suffix(200) as [String], forKey: "dictated")
+                try WatchInbox.phone.remove(new.id)
+            }
+        } catch { self.error = error.localizedDescription }
+        return found
+    }
+    func dictated() async {
+        let time = BackgroundTime()
+        if await takeDictated() {
+            await reload()
+            changes += 1
+        }
+        await LiveBridge.shared.sendNotes(notes, now: true)
+        // In the background nothing else would sync it.
+        let automatic = (UserDefaults.standard.object(forKey: "syncSeconds") as? Double ?? 30) > 0
+        if automatic, !settingsOpen, UIApplication.shared.applicationState != .active { await sync(); await synced() }
+        time.end()
     }
     func loadFolders() async {
         await flush()
@@ -542,7 +582,12 @@ struct EditorScreen: View {
                 case .active: model.returned()
                 case .background:
                     inactiveAt = Date(); model.leave()
-                    Task { await model.flush(); live.refreshWatchPins(from: model.notes) }
+                    Task {
+                        let time = BackgroundTime()
+                        await model.flush(); live.refreshWatchPins(from: model.notes)
+                        await live.sendNotes(model.notes, now: true)
+                        time.end()
+                    }
                 default: Task { await model.flush() }
                 }
             }
@@ -732,6 +777,7 @@ struct EditorScreen: View {
     }
     @discardableResult private func reconcile(updateEditor: Bool) async -> Bool {
         await model.flush()
+        await model.takeDictated()
         do { try await live.reconcile(into: model.store); await model.reload(updateEditor: updateEditor); return true }
         catch { model.error = error.localizedDescription; return false }
     }
@@ -747,6 +793,7 @@ struct EditorScreen: View {
         }
         for note in model.notes where live.activeIDs.contains(note.id.uuidString) { await live.refresh(note) }
         await loadInlineImages()
+        await live.sendNotes(model.notes)
     }
 }
 

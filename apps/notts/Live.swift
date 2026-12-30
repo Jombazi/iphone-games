@@ -39,7 +39,7 @@ import UniformTypeIdentifiers
         phone.send(next)
     }
 
-    private static func watchPin(_ note: VaultNote) -> WatchPin {
+    nonisolated private static func watchPin(_ note: VaultNote) -> WatchPin {
         let title = NoteNaming.display(note)
         let text = NoteNaming.card(note).trimmingCharacters(in: .whitespacesAndNewlines)
         return WatchPin(id: note.id, title: title, text: text.isEmpty ? title : text)
@@ -54,6 +54,27 @@ import UniformTypeIdentifiers
                 return original != snapshot
             }
         } catch { self.error = error.localizedDescription }
+    }
+
+    private var cards: [UUID: (note: VaultNote, card: WatchPin)] = [:]
+    private var sentNotes = Date.distantPast
+    /// Sends every note to the Watch: at most once a minute, or `now`.
+    func sendNotes(_ notes: [VaultNote], now: Bool = false) async {
+        guard phone.wanted, now || Date().timeIntervalSince(sentNotes) > 60 else { return }
+        sentNotes = Date()
+        let old = cards
+        let new = await Task.detached {
+            var new: [UUID: (note: VaultNote, card: WatchPin)] = [:]
+            for note in notes {
+                if let same = old[note.id], same.note == note, same.note.titled == note.titled, same.note.modified == note.modified { new[note.id] = same; continue }
+                var card = Self.watchPin(note)
+                card.date = note.modified
+                new[note.id] = (note, card)
+            }
+            return new
+        }.value
+        cards = new
+        phone.send(notes: notes.compactMap { new[$0.id]?.card }, received: NotesModel.shared.dictatedIDs)
     }
 
     private static func noteID(_ activity: Activity<PinAttributes>) -> String { activity.attributes.noteID ?? activity.id }

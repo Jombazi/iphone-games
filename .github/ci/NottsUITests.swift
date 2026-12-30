@@ -781,6 +781,17 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
         XCTAssertFalse(livePins.isEnabled)
     }
+    /// A note dictated on the Watch appears once in the list and leaves the open note alone.
+    @MainActor func testDictatedNoteJoinsTheList() throws {
+        let (app, editor) = launch(["-nottsDictated"], typing: "Milk")
+        sleep(4)
+        XCTAssertEqual(editor.value as? String, "Milk")
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Buy bread").waitForExistence(timeout: 8))
+        XCTAssertEqual(rows(app, "Buy bread").count, 1)
+        XCTAssertTrue(row(app, "Milk").exists)
+        shot("dictated")
+    }
     /// The share sheet opens `notts://save`: the note and its picture are saved and nothing goes to the Lock Screen. `pin` still pins.
     @MainActor func testSharingSavesWithoutPinning() throws {
         let (app, editor) = launch(typing: "Milk")

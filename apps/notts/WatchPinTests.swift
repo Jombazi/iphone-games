@@ -31,6 +31,32 @@ import Foundation
         precondition(WatchRoute(url: WatchRoute.note(gate.id).url) == .note(gate.id))
         precondition(WatchRoute(url: URL(string: "nottswatch://note?id=invalid")!) == nil)
         precondition(WatchRoute(url: URL(string: "notts://pins")!) == nil)
+        precondition(WatchRoute(url: WatchRoute.new.url) == .new)
+
+        let day = Date(timeIntervalSince1970: 86_400)
+        precondition(WatchPin(dictated: "  \n ") == nil)
+        let milk = WatchPin(dictated: " Buy milk\nand bread ", at: day)!
+        precondition(milk.title == "Buy milk" && milk.text == "Buy milk\nand bread" && milk.date == day)
+        precondition(WatchPin(message: try milk.message()) == milk && WatchPin(message: ["notts-pins": true]) == nil)
+        let inbox = WatchInbox(folder: folder.appendingPathComponent("inbox"))
+        precondition(inbox.notes().isEmpty)
+        try inbox.add(milk); try inbox.add(milk)
+        precondition(inbox.notes() == [milk], "Delivered twice must stay one note")
+        try inbox.remove(milk.id)
+        precondition(inbox.notes().isEmpty)
+        let new = WatchPin(id: UUID(), title: "New", text: "New", date: day.addingTimeInterval(-1))
+        let undated = WatchPin(id: UUID(), title: "Old", text: "Old")
+        var library = WatchLibrary(updated: day, notes: [undated, gate, new])
+        precondition(library.list(pins: [edited], waiting: [milk]).map(\.id) == [gate.id, milk.id, new.id, undated.id])
+        library.received = [milk.id]
+        precondition(library.waiting([milk]).isEmpty, "A saved note stops waiting, also when it was deleted since")
+        library.received = []; library.notes.append(milk)
+        precondition(library.waiting([milk]).isEmpty && library.list(pins: [], waiting: [milk]).filter { $0.id == milk.id }.count == 1)
+        let saved = folder.appendingPathComponent(WatchLibrary.filename)
+        precondition(try WatchFile.load(WatchLibrary.self, from: saved) == nil)
+        try WatchFile.save(library, to: saved)
+        precondition(try WatchFile.load(WatchLibrary.self, from: saved) == library)
+        print("Watch notes: dictation, delivery, waiting and list order passed")
         print("Watch pins: ordering, edits, persistence, full text, out-of-order sync, unpin and tap routes passed")
     }
 }

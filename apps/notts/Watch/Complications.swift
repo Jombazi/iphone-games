@@ -26,18 +26,35 @@ private struct PinProvider: TimelineProvider {
     }
 }
 
-private struct PinShortcut: Widget {
+/// A small round button.
+private struct RoundButton<Symbol: View>: View {
+    let label: LocalizedStringKey, route: WatchRoute
+    @ViewBuilder let symbol: Symbol
+    var body: some View {
+        ZStack { AccessoryWidgetBackground(); symbol }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .containerBackground(.clear, for: .widget)
+            .widgetURL(route.url)
+    }
+}
+
+private struct NotesButton: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NottsPinShortcut", provider: PinProvider(showNote: false)) { _ in
-            ZStack {
-                AccessoryWidgetBackground()
-                NottsRibbon().fill(.foreground).frame(width: 12, height: 18)
-            }
-            .accessibilityLabel("Notts")
-            .containerBackground(.clear, for: .widget)
-            .widgetURL(WatchRoute.list.url)
+            RoundButton(label: "Notes", route: .list) { NottsRibbon().fill(.foreground).frame(width: 12, height: 18) }
         }
-        .configurationDisplayName("Notts")
+        .configurationDisplayName("Notes")
+        .supportedFamilies([.accessoryCircular])
+    }
+}
+
+private struct DictateButton: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "NottsDictate", provider: PinProvider(showNote: false)) { _ in
+            RoundButton(label: "New Note", route: .new) { Image(systemName: "mic.fill").font(.title3) }
+        }
+        .configurationDisplayName("New Note")
         .supportedFamilies([.accessoryCircular])
     }
 }
@@ -45,18 +62,10 @@ private struct PinShortcut: Widget {
 private struct PinPreview: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WatchPins.widgetKind, provider: PinProvider(showNote: true)) { entry in
-            VStack(alignment: .leading, spacing: 2) {
-                if let note = entry.note {
-                    Text(note.title).font(.headline).lineLimit(1).widgetAccentable()
-                    if !note.bodyText.isEmpty { Text(note.bodyText).font(.caption).lineLimit(2) }
-                } else {
-                    Label("No pins", systemImage: "pin.slash").font(.headline)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .privacySensitive(entry.note != nil)
-            .containerBackground(.clear, for: .widget)
-            .widgetURL((entry.note.map { WatchRoute.note($0.id) } ?? .list).url)
+            PinCard(note: entry.note)
+                .privacySensitive(entry.note != nil)
+                .containerBackground(.clear, for: .widget)
+                .widgetURL((entry.note.map { WatchRoute.note($0.id) } ?? .list).url)
         }
         .configurationDisplayName("Pinned Note")
         .supportedFamilies([.accessoryRectangular])
@@ -65,7 +74,8 @@ private struct PinPreview: Widget {
 
 @main struct NottsWatchWidgets: WidgetBundle {
     var body: some Widget {
-        PinShortcut()
+        NotesButton()
+        DictateButton()
         PinPreview()
     }
 }
