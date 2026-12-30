@@ -111,12 +111,12 @@ import Security
     /// Changes the vault when the pair test asks for it with a file, while the Watch app is open or closed.
     private func followPairTest() {
         Task {
-            func step(_ name: String) async {
+            @MainActor func step(_ name: String) async {
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
                 while !FileManager.default.fileExists(atPath: file.path) { try? await Task.sleep(for: .milliseconds(300)) }
                 try? FileManager.default.removeItem(at: file)
             }
-            func write(_ text: String) async throws {
+            @MainActor func write(_ text: String) async throws {
                 let id = UUID()
                 try await store.saveCapture(VaultNote(id: id, path: "\(id.uuidString).md", text: text, titled: true))
                 await reload(); changes += 1
