@@ -70,6 +70,58 @@ final class NottsUITests: XCTestCase {
         tapBelowText(editor)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
     }
+    @MainActor func testNotesListDoesNotShowEditorKeyboardAfterResume() {
+        let (app, editor) = launch(["-nottsImmediateIdle"], typing: "Keyboard check")
+        let notes = app.navigationBars["Notes"], keyboard = app.keyboards.firstMatch
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Keyboard check").waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+
+        func resume() {
+            XCUIDevice.shared.press(.home)
+            sleep(1) // Let the app receive the real background transition before reopening it.
+            app.activate()
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+        }
+
+        resume()
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.waitForExistence(timeout: 2))
+        shot("notes-resumed-without-keyboard")
+        row(app, "Keyboard check").tap()
+        XCTAssertTrue(notes.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Keyboard check")
+        XCTAssertFalse(keyboard.waitForExistence(timeout: 2))
+
+        // The idle setting really is enabled and still applies in the visible editor.
+        resume()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+    }
+    @MainActor func testNotesListRenameKeepsItsOwnKeyboard() {
+        let (app, _) = launch(typing: "Rename check")
+        let notes = app.navigationBars["Notes"], keyboard = app.keyboards.firstMatch
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        let note = row(app, "Rename check")
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        note.press(forDuration: 1.2)
+        let fileName = app.buttons["File name"].firstMatch
+        XCTAssertTrue(fileName.waitForExistence(timeout: 5))
+        touch(fileName)
+        let rename = app.alerts["File name"], field = rename.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        shot("notes-rename-with-keyboard")
+        rename.buttons["Cancel"].tap()
+        XCTAssertTrue(rename.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(note.exists)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(keyboard.waitForExistence(timeout: 2))
+        shot("notes-rename-dismissed")
+    }
     /// Writes to the Mac's /tmp so CI can upload what the simulator actually drew.
     @MainActor private func shot(_ name: String) {
         let folder = URL(fileURLWithPath: "/tmp/notts-shots", isDirectory: true)
