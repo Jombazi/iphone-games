@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Notts on a paired iPhone and Watch simulator: every change must reach the other side."""
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+phone, watch, app, shots = sys.argv[1:]
+wapp = app + '.watchkitapp'
+
+
+def sim(*args, check=True):
+    return subprocess.run(['xcrun', 'simctl', *args], capture_output=True, text=True, check=check, timeout=120).stdout.strip()
+
+
+def data(device, bundle): return Path(sim('get_app_container', device, bundle, 'data'))
+def step(device, bundle, name): (data(device, bundle) / 'tmp').mkdir(exist_ok=True); (data(device, bundle) / 'tmp' / name).touch()
+def shot(device, name): sim('io', device, 'screenshot', f'{shots}/{name}.png', check=False)
+
+
+def load(path):
+    try: return json.loads(Path(path).read_text())
+    except (FileNotFoundError, ValueError): return {}
+
+
+def support(name): return load(data(watch, wapp) / 'Library/Application Support' / name)
+def titles(): return [n['title'] for n in support('WatchNotes.json').get('notes', [])]
+def waiting(): return [n['title'] for n in support('WatchWaiting.json') or []]
+
+
+def pinned():
+    for line in sim('get_app_container', watch, wapp, 'groups').splitlines():
+        if line.startswith('group.com.jombazi.notts'):
+            return [n['title'] for n in load(Path(line.split(maxsplit=1)[1]) / 'WatchPins.json').get('notes', [])]
+    return None
+
+
+def expect(what, test, seconds):
+    start = time.time()
+    while time.time() - start < seconds:
+        if test(): print(f'ok  {what}: {time.time() - start:.1f} s', flush=True); return
+        time.sleep(0.5)
+    shot(phone, 'failed-phone'); shot(watch, 'failed-watch')
+    print(f'FAILED  {what} after {seconds} s; Watch has {len(titles())} notes, waiting {waiting()}, pins {pinned()}', flush=True)
+    for device in (phone, watch):
+        print(sim('spawn', device, 'log', 'show', '--last', '3m', '--style', 'compact', '--predicate',
+                  'subsystem == "com.apple.wcd" OR subsystem == "com.jombazi.nottswatchtest" OR (category == "WC")', check=False)[-6000:])
+    sys.exit(1)
+
+
+sim('launch', phone, app, '-nottsUITests', '-nottsSamples', '-pairTest')
+sim('launch', watch, wapp, '-pairTest')
+expect('The Watch gets all notes', lambda: len([t for t in titles() if t.startswith('Note ')]) == 150 and 'Heating' in ' '.join(titles()), 120)
+step(watch, wapp, 'dictate')
+expect('A note made on the Watch is saved on the iPhone and stays on the Watch', lambda: titles().count('Buy bread') == 1 and not waiting(), 30)
+step(phone, app, 'pin')
+expect('A pin reaches the open Watch app', lambda: pinned() and 'Heating' in pinned()[0], 30)
+step(phone, app, 'later')
+expect('A note made on the iPhone reaches the open Watch app', lambda: 'Added later' in titles(), 30)
+shot(watch, 'pair-watch'); shot(phone, 'pair-phone')
+sim('terminate', watch, wapp)
+time.sleep(3)
+step(phone, app, 'closed')
+time.sleep(12)
+print('While the Watch app was closed: pins on the Watch', pinned(), flush=True)
+sim('launch', watch, wapp, '-pairTest')
+expect('Changes made while it was closed arrive when it opens', lambda: 'While closed' in titles() and pinned() == [], 45)
+assert titles().count('Buy bread') == 1 and len(titles()) == len(set(titles())), 'A note is there twice'
+sim('terminate', phone, app)
+time.sleep(3)
+step(watch, wapp, 'dictate')
+expect('With Notts closed on the iPhone, a new note is kept on the Watch', lambda: 'Buy bread' in waiting() or titles().count('Buy bread') == 2, 30)
+print('Pair test passed', flush=True)

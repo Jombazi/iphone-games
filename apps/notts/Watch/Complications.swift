@@ -18,7 +18,7 @@ private struct PinProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<PinEntry>) -> Void) {
-        completion(Timeline(entries: [entry()], policy: .never))
+        completion(Timeline(entries: [entry()], policy: showNote ? .after(.now + 30 * 60) : .never))
     }
 
     private func entry() -> PinEntry {

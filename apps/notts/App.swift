@@ -12,6 +12,7 @@ import Security
         PinStore.carry = { await NotesModel.shared.carryTicks() }
         // The Watch can start Notts in the background to hand over a dictated note.
         WatchPhone.received = { Task { await NotesModel.shared.dictated() } }
+        WatchPhone.prepare = { await NotesModel.shared.refreshWatch() }
         _ = LiveBridge.shared
     }
     var body: some Scene {
@@ -87,6 +88,7 @@ import Security
             if ProcessInfo.processInfo.arguments.contains("-nottsSamples") { addSamples() }
             for old in WatchInbox.phone.notes() { try? WatchInbox.phone.remove(old.id) }
             if ProcessInfo.processInfo.arguments.contains("-nottsDictated"), let note = WatchPin(dictated: "Buy bread") { try? WatchInbox.phone.add(note) }
+            if ProcessInfo.processInfo.arguments.contains("-pairTest") { followPairTest() }
             if ProcessInfo.processInfo.arguments.contains("-nottsCode") {
                 pending = Task {
                     try? await store.save(VaultNote(path: "Commands.md", text: "Commands\n```sh\nls -la\ncd /opt\n```\nUse `git pull` then `git push`\nكلمة السر `abc 123`\nA longer line that goes on to the next one and ends with `docker compose up -d`\nEnd"))
@@ -106,6 +108,30 @@ import Security
         }
     }
     #if targetEnvironment(simulator)
+    /// Changes the vault when the pair test asks for it with a file, while the Watch app is open or closed.
+    private func followPairTest() {
+        Task {
+            func step(_ name: String) async {
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                while !FileManager.default.fileExists(atPath: file.path) { try? await Task.sleep(for: .milliseconds(300)) }
+                try? FileManager.default.removeItem(at: file)
+            }
+            func write(_ text: String) async throws {
+                let id = UUID()
+                try await store.saveCapture(VaultNote(id: id, path: "\(id.uuidString).md", text: text, titled: true))
+                await reload(); changes += 1
+            }
+            do {
+                LiveBridge.shared.unpinAll()
+                for i in 1...150 { try await store.save(VaultNote(path: "Many/Note \(i).md", text: "Note \(i)\n" + String(repeating: "سطر line ", count: 60))) }
+                await reload(); changes += 1
+                await step("pin")
+                if let note = notes.first(where: { $0.path == "Obsidian/Heating.md" }) { try? await LiveBridge.shared.pin(note) }
+                await step("later"); try await write("Added later")
+                await step("closed"); try await write("While closed"); LiveBridge.shared.unpinAll()
+            } catch { self.error = error.localizedDescription }
+        }
+    }
     /// Notes like the ones Obsidian and Joplin leave in a vault, for the UI tests.
     private func addSamples() {
         let picture = UIGraphicsImageRenderer(size: CGSize(width: 900, height: 500)).pngData { context in
@@ -161,6 +187,7 @@ import Security
         for note in loaded { if let path = old[note.id], path != note.path, !paths.contains(path) { renamed[path] = note.path } }
         if !renamed.isEmpty { bookmarks = bookmarks.map { renamed[$0] ?? $0 }; persistBookmarks() }
         notes = loaded
+        stale = false
         // The open note's title is its file name: a new name goes on its first line.
         if let old = frame.name, let note = loaded.first(where: { $0.id == selected }), let new = NoteFrame.fileName(note), new != old {
             let file = frame.file(text)
@@ -218,34 +245,47 @@ import Security
     }
     /// The last notes that came from the Watch, so that one sent twice, or deleted since, isn't made again.
     var dictatedIDs: [UUID] { (UserDefaults.standard.stringArray(forKey: "dictated") ?? []).compactMap(UUID.init(uuidString:)) }
-    private var taking = false
+    /// True until the vault is loaded, and while it has a dictated note that `notes` lacks.
+    private var stale = true
+    private var taking: Task<Bool, Never>?
     /// Puts notes dictated on the Watch in the vault. True when there were any.
     @discardableResult func takeDictated() async -> Bool {
-        guard !taking, !demo else { return false }
-        taking = true
-        defer { taking = false }
+        guard !demo else { return false }
+        while let taking { _ = await taking.value }
+        let task = Task { () -> Bool in
+            defer { taking = nil }
+            return await takeNew()
+        }
+        taking = task
+        return await task.value
+    }
+    private func takeNew() async -> Bool {
         var found = false
         do {
             while let new = WatchInbox.phone.notes().first {
                 let known = try await store.notes().contains { $0.id == new.id }
                 if !known, !dictatedIDs.contains(new.id) {
+                    stale = true
                     try await store.saveCapture(VaultNote(id: new.id, path: NoteNaming.join(Self.defaultFolder, "\(new.id.uuidString).md"),
                                                           text: new.text, modified: new.date ?? Date(), titled: true))
                     found = true
                 }
-                UserDefaults.standard.set((dictatedIDs.map(\.uuidString) + [new.id.uuidString]).suffix(200) as [String], forKey: "dictated")
+                UserDefaults.standard.set((dictatedIDs.filter { $0 != new.id }.map(\.uuidString) + [new.id.uuidString]).suffix(200) as [String], forKey: "dictated")
                 try WatchInbox.phone.remove(new.id)
             }
         } catch { self.error = error.localizedDescription }
         return found
     }
+    /// The Watch must never be told about a dictated note before `notes` has it, or the note disappears there.
+    func refreshWatch(file: Bool = false) async {
+        if await takeDictated() { changes += 1 }
+        for _ in 0..<5 where stale { await reload() }
+        guard !stale else { return }
+        await LiveBridge.shared.sendNotes(notes, file: file)
+    }
     func dictated() async {
         let time = BackgroundTime()
-        if await takeDictated() {
-            await reload()
-            changes += 1
-        }
-        await LiveBridge.shared.sendNotes(notes, now: true)
+        await refreshWatch(file: true)
         // In the background nothing else would sync it.
         let automatic = (UserDefaults.standard.object(forKey: "syncSeconds") as? Double ?? 30) > 0
         if automatic, !settingsOpen, UIApplication.shared.applicationState != .active { await sync(); await synced() }
@@ -585,7 +625,7 @@ struct EditorScreen: View {
                     Task {
                         let time = BackgroundTime()
                         await model.flush(); live.refreshWatchPins(from: model.notes)
-                        await live.sendNotes(model.notes, now: true)
+                        await model.refreshWatch(file: true)
                         time.end()
                     }
                 default: Task { await model.flush() }
@@ -793,7 +833,7 @@ struct EditorScreen: View {
         }
         for note in model.notes where live.activeIDs.contains(note.id.uuidString) { await live.refresh(note) }
         await loadInlineImages()
-        await live.sendNotes(model.notes)
+        await model.refreshWatch()
     }
 }
 

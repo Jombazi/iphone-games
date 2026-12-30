@@ -57,12 +57,13 @@ import UniformTypeIdentifiers
     }
 
     private var cards: [UUID: (note: VaultNote, card: WatchPin)] = [:]
-    private var sentNotes = Date.distantPast
-    /// Sends every note to the Watch: at most once a minute, or `now`.
-    func sendNotes(_ notes: [VaultNote], now: Bool = false) async {
-        guard phone.wanted, now || Date().timeIntervalSince(sentNotes) > 60 else { return }
-        sentNotes = Date()
-        let old = cards
+    private var turn = 0
+    private var lastFile = Date.distantPast
+    /// Keeps the Watch's copy of every note ready. A file follows when Notts closes, or every 10 minutes.
+    func sendNotes(_ notes: [VaultNote], file: Bool = false) async {
+        guard phone.wanted else { return }
+        turn += 1
+        let old = cards, mine = turn, received = NotesModel.shared.dictatedIDs
         let new = await Task.detached {
             var new: [UUID: (note: VaultNote, card: WatchPin)] = [:]
             for note in notes {
@@ -73,8 +74,12 @@ import UniformTypeIdentifiers
             }
             return new
         }.value
+        // A later call has newer notes.
+        guard mine == turn else { return }
         cards = new
-        phone.send(notes: notes.compactMap { new[$0.id]?.card }, received: NotesModel.shared.dictatedIDs)
+        let due = file || Date().timeIntervalSince(lastFile) > 600
+        if due { lastFile = Date() }
+        phone.send(notes: notes.compactMap { new[$0.id]?.card }, received: received, file: due)
     }
 
     private static func noteID(_ activity: Activity<PinAttributes>) -> String { activity.attributes.noteID ?? activity.id }

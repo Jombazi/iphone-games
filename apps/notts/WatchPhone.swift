@@ -3,105 +3,141 @@ import Foundation
 import WatchConnectivity
 import OSLog
 
-/// Watch Connectivity queues a file when the Watch is offline, without a message-size limit on notes.
+/// Pins go to the Watch by the route Apple gives watch faces. Notes go when the Watch asks for them, and as a file in between.
 @MainActor final class WatchPhone: NSObject, WCSessionDelegate {
     private static let log = Logger(subsystem: "com.jombazi.nottswatchtest", category: "WatchConnectivity")
     private static let spool = URL.applicationSupportDirectory.appendingPathComponent("WatchTransfers", isDirectory: true)
     static let file = URL.applicationSupportDirectory.appendingPathComponent(WatchPins.filename)
-    private var latest = WatchPins()
-    private var queued: Date?
+    private static let faceKey = "watchFace"
+    private var pins = WatchPins()
+    private var sentPins: Date?
     private var library = WatchLibrary()
-    private var queuedLibrary: Date?
+    private var sentFile: Date?
+    private var fileWanted = false
     /// A dictated note arrived. It is already in the inbox.
     static var received: @MainActor () -> Void = {}
+    /// Brings `library` up to date before the Watch gets an answer.
+    static var prepare: @MainActor () async -> Void = {}
     /// False when no Watch would get the notes.
     var wanted: Bool {
         guard WCSession.isSupported() else { return false }
         let session = WCSession.default
         return session.activationState != .activated || (session.isPaired && session.isWatchAppInstalled)
     }
-
-    func send(notes: [WatchPin], received: [UUID]) {
-        if notes != library.notes || received != library.received {
-            library = WatchLibrary(updated: max(library.updated.addingTimeInterval(0.001), .now), notes: notes, received: received)
-        }
-        enqueueLibrary()
-    }
-
-    private func enqueueLibrary() {
-        guard WCSession.isSupported() else { return }
+    private var ready: WCSession? {
+        guard WCSession.isSupported() else { return nil }
         let session = WCSession.default
-        guard library.updated != .distantPast, session.activationState == .activated,
-              session.isPaired, session.isWatchAppInstalled, queuedLibrary != library.updated else { return }
-        // The newest list holds everything, so an older one still on its way is not needed.
-        for old in session.outstandingFileTransfers where old.file.metadata?["notts-notes"] != nil { old.cancel() }
-        do {
-            let file = Self.spool.appendingPathComponent(UUID().uuidString).appendingPathExtension("json")
-            try WatchFile.save(library, to: file)
-            queuedLibrary = library.updated
-            session.transferFile(file, metadata: ["notts-notes": true, "updated": library.updated])
-        } catch { Self.log.error("Could not queue Watch notes: \(error.localizedDescription, privacy: .private)") }
-    }
-
-    /// The system hands over a note once, so it goes to disk before this returns.
-    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        guard let note = WatchPin(message: userInfo) else { return }
-        do { try WatchInbox.phone.add(note) }
-        catch { Self.log.error("Could not keep a dictated note: \(error.localizedDescription, privacy: .private)") }
-        Task { @MainActor in Self.received() }
+        return session.activationState == .activated && session.isPaired && session.isWatchAppInstalled ? session : nil
     }
 
     func send(_ snapshot: WatchPins) {
-        latest = snapshot
+        pins = snapshot
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         if session.delegate !== self {
             session.delegate = self
             session.activate()
         }
-        enqueue()
+        sendPins()
+    }
+    private func sendPins() {
+        guard let session = ready, pins.updated != .distantPast, sentPins != pins.updated else { return }
+        do {
+            // An identical context is not delivered again, for example after the Watch app was reinstalled.
+            let message: [String: Any] = ["notts-pins": try JSONEncoder().encode(pins.short()), "sent": Date()]
+            try session.updateApplicationContext(message)
+            sentPins = pins.updated
+            let face = pins.face
+            if session.isComplicationEnabled, UserDefaults.standard.stringArray(forKey: Self.faceKey) != face {
+                for old in session.outstandingUserInfoTransfers where old.isCurrentComplicationInfo { old.cancel() }
+                session.transferCurrentComplicationUserInfo(message)
+                UserDefaults.standard.set(face, forKey: Self.faceKey)
+            }
+            nudge()
+        } catch { Self.log.error("Could not send Watch pins: \(error.localizedDescription, privacy: .private)") }
     }
 
-    private func enqueue() {
-        let session = WCSession.default
-        guard latest.updated != .distantPast, session.activationState == .activated,
-              session.isPaired, session.isWatchAppInstalled, queued != latest.updated else { return }
+    func send(notes: [WatchPin], received: [UUID], file: Bool) {
+        if notes != library.notes || received != library.received || library.updated == .distantPast {
+            library = WatchLibrary(updated: max(library.updated.addingTimeInterval(0.001), .now), notes: notes, received: received)
+            nudge()
+        }
+        if file { fileWanted = true; sendFile() }
+    }
+    /// One at a time: calling off the last one for a newer one meant that none arrived while notes kept changing.
+    private func sendFile() {
+        guard fileWanted, let session = ready, library.updated != .distantPast,
+              !session.outstandingFileTransfers.contains(where: { $0.file.metadata?["notts-notes"] != nil }) else { return }
+        fileWanted = false
+        guard sentFile != library.updated else { return }
         do {
             let file = Self.spool.appendingPathComponent(UUID().uuidString).appendingPathExtension("json")
-            try latest.save(to: file)
-            queued = latest.updated
-            session.transferFile(file, metadata: ["notts-pins": true])
-        } catch { Self.log.error("Could not queue Watch pins: \(error.localizedDescription, privacy: .private)") }
+            try WatchFile.save(library, to: file)
+            sentFile = library.updated
+            session.transferFile(file, metadata: ["notts-notes": true])
+        } catch { Self.log.error("Could not queue Watch notes: \(error.localizedDescription, privacy: .private)") }
+    }
+    /// Notts is open on the Watch: it can ask right away.
+    private func nudge() {
+        guard let session = ready, session.isReachable else { return }
+        session.sendMessage(["notts-changed": true], replyHandler: nil, errorHandler: nil)
+    }
+
+    private struct Reply: @unchecked Sendable { let send: ([String: Any]) -> Void }
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        let reply = Reply(send: replyHandler)
+        guard let data = message["notts-ask"] as? Data, let ask = try? JSONDecoder().decode(WatchAsk.self, from: data) else { return reply.send([:]) }
+        for note in ask.waiting { Self.keep(note) }
+        Task { @MainActor in
+            await Self.prepare()
+            // Without a loaded vault there is nothing to say about which notes exist.
+            guard self.library.updated != .distantPast, let answer = try? self.library.answer(ask, pins: self.pins),
+                  let data = try? JSONEncoder().encode(answer) else { return reply.send([:]) }
+            if answer.large { self.fileWanted = true; self.sendFile() }
+            reply.send(["notts-answer": data])
+        }
+    }
+    nonisolated private static func keep(_ note: WatchPin) {
+        do { try WatchInbox.phone.add(note) }
+        catch { log.error("Could not keep a dictated note: \(error.localizedDescription, privacy: .private)") }
+    }
+    /// The system hands over a note once, so it goes to disk before this returns.
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        guard let note = WatchPin(message: userInfo) else { return }
+        Self.keep(note)
+        Task { @MainActor in Self.received() }
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         guard activationState == .activated else { return }
-        Task { @MainActor [weak self] in self?.enqueue(); self?.enqueueLibrary() }
+        Task { @MainActor [weak self] in self?.sendPins(); self?.sendFile() }
     }
-
+    /// Also called when a complication is put on the watch face or taken off it.
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
-        Task { @MainActor [weak self] in self?.queued = nil; self?.queuedLibrary = nil; self?.enqueue(); self?.enqueueLibrary() }
+        let installed = session.isWatchAppInstalled
+        Task { @MainActor [weak self] in
+            self?.sentPins = nil
+            if !installed { self?.sentFile = nil; UserDefaults.standard.removeObject(forKey: Self.faceKey) }
+            self?.sendPins(); self?.sendFile()
+        }
     }
-
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {}
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
-        Task { @MainActor [weak self] in self?.queued = nil; self?.queuedLibrary = nil; WCSession.default.activate() }
+        Task { @MainActor [weak self] in
+            self?.sentPins = nil; self?.sentFile = nil
+            UserDefaults.standard.removeObject(forKey: Self.faceKey)
+            WCSession.default.activate()
+        }
     }
-
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
         let url = fileTransfer.file.fileURL
-        let notes = fileTransfer.file.metadata?["notts-notes"] != nil, updated = fileTransfer.file.metadata?["updated"] as? Date
         Task { @MainActor [weak self] in
-            if notes {
-                if let error, self?.queuedLibrary == updated {
-                    self?.queuedLibrary = nil
-                    Self.log.error("Watch notes transfer failed: \(error.localizedDescription, privacy: .private)")
-                }
-            } else if let error, let sent = try? WatchPins.load(from: url), self?.queued == sent.updated {
-                self?.queued = nil
-                Self.log.error("Watch pin transfer failed: \(error.localizedDescription, privacy: .private)")
+            if let error {
+                self?.sentFile = nil
+                Self.log.error("Watch notes transfer failed: \(error.localizedDescription, privacy: .private)")
             }
             try? FileManager.default.removeItem(at: url)
+            self?.sendFile()
         }
     }
 }

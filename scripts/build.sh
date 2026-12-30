@@ -26,7 +26,7 @@ app_intents=false
 python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("app_intents") is not True)' "$app_dir/app.json" && app_intents=true
 watch_test=false
 if python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("watch_test") is not True)' "$app_dir/app.json"; then
-  [[ "$slug" == notts && "$mode" == unsigned && "${BUILD_NUMBER:-}" == 13 ]] || { echo 'Watch test requires unsigned Notts build 13.'; exit 1; }
+  [[ "$slug" == notts && "$mode" == unsigned && "${BUILD_NUMBER:-}" == 14 ]] || { echo 'Watch test requires unsigned Notts build 14.'; exit 1; }
   watch_test=true
 fi
 sources=("$app_dir/App.swift")

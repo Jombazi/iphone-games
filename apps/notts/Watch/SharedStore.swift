@@ -49,11 +49,6 @@ struct NottsRibbon: Shape {
 }
 
 extension WatchPin {
-    /// The lines under the title.
-    var bodyLines: [String] {
-        let lines = text.components(separatedBy: "\n")
-        return lines.first == title ? Array(lines.dropFirst()) : lines
-    }
     /// A line with a real box instead of the Markdown for one.
     static func line(_ line: String) -> Text {
         for (mark, symbol) in [("- [ ] ", "square"), ("- [x] ", "checkmark.square.fill")] where line.hasPrefix(mark) {
@@ -63,19 +58,17 @@ extension WatchPin {
     }
 }
 
-/// The large complication.
+/// The large complication. Empty when nothing is pinned.
 struct PinCard: View {
     let note: WatchPin?
     var body: some View {
         VStack(spacing: 2) {
             if let note {
                 Text(note.title).font(.headline).lineLimit(1).widgetAccentable()
-                let lines = note.bodyLines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.prefix(2).map(WatchPin.line)
+                let lines = note.cardLines.map(WatchPin.line)
                 if let first = lines.first {
                     lines.dropFirst().reduce(first) { $0 + Text("\n") + $1 }.font(.caption).lineLimit(2)
                 }
-            } else {
-                Label("No pins", systemImage: "pin.slash").font(.headline)
             }
         }
         .multilineTextAlignment(.center)

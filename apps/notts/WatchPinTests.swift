@@ -58,6 +58,48 @@ import Foundation
         try WatchFile.save(library, to: saved)
         let reloaded = try WatchFile.load(WatchLibrary.self, from: saved)
         precondition(missing == nil && reloaded == library)
+        // The Watch asks, the iPhone answers, until both have the same notes.
+        func ask(_ watch: inout WatchLibrary, _ pins: inout WatchPins, _ waiting: [WatchPin], _ phone: WatchLibrary, _ phonePins: WatchPins) throws -> (rounds: Int, largest: Int, last: WatchAnswer) {
+            var rounds = 0, largest = 0
+            while true {
+                let sent = try JSONEncoder().encode(WatchAsk(library: watch, pins: pins.updated, waiting: waiting))
+                let reply = try JSONEncoder().encode(try phone.answer(try JSONDecoder().decode(WatchAsk.self, from: sent), pins: phonePins))
+                largest = max(largest, sent.count, reply.count); rounds += 1
+                let answer = try JSONDecoder().decode(WatchAnswer.self, from: reply)
+                watch.take(answer)
+                if let new = answer.pins { _ = pins.accept(new) }
+                if !answer.more { return (rounds, largest, answer) }
+                precondition(rounds < 100, "Asking must end")
+            }
+        }
+        let many = (0..<400).map { WatchPin(id: UUID(), title: "N\($0)", text: "N\($0)\n" + String(repeating: "ملاحظة \"x\"/", count: $0 % 90), date: day.addingTimeInterval(Double($0) / 7)) }
+        var phone = WatchLibrary(updated: day, notes: many + [milk], received: [milk.id]), watch = WatchLibrary(), watchPins = WatchPins(), phonePins = WatchPins()
+        _ = phonePins.pin(gate, at: day)
+        func same() -> Bool { Set(watch.notes.map(\.mark)) == Set(phone.notes.map(\.mark)) && watch.notes.count == phone.notes.count && watch.updated == phone.updated }
+        let first = try ask(&watch, &watchPins, [milk], phone, phonePins)
+        precondition(same() && first.rounds > 1 && first.largest < 60_000, "All notes in messages below the limit")
+        precondition(watchPins == phonePins && watch.waiting([milk]).isEmpty)
+        let idle = try ask(&watch, &watchPins, [], phone, phonePins).last
+        precondition(idle.changed.isEmpty && idle.removed.isEmpty && idle.pins == nil, "Nothing new, nothing sent")
+        phone.notes.removeFirst(3); phone.notes[0] = WatchPin(id: many[3].id, title: "Edited", text: "Edited", date: day); phone.updated = day + 1
+        let change = try ask(&watch, &watchPins, [], phone, phonePins).last
+        precondition(same() && change.changed.count == 1 && change.removed.count == 3, "Edits and deletions reach the Watch")
+        // Still on its way: the iPhone must not claim it, or it would vanish from the Watch.
+        let bread = WatchPin(dictated: "Bread", at: day)!
+        let early = try ask(&watch, &watchPins, [bread], phone, phonePins).last
+        precondition(early.received.isEmpty && watch.list(pins: [], waiting: [bread]).contains(bread))
+        let huge = WatchPin(id: UUID(), title: "Huge", text: "Huge\n" + String(repeating: "x", count: 185_000), date: day + 9)
+        phone.notes += [huge, bread]; phone.updated = day + 2
+        let big = try ask(&watch, &watchPins, [bread], phone, phonePins)
+        precondition(big.last.large && big.largest < 60_000 && watch.notes.contains(bread) && watch.updated < phone.updated, "A huge note must not hold up the others or refuse its file")
+        _ = phonePins.pin(huge, at: day + 3)
+        let short = phonePins.short()
+        let size = try JSONEncoder().encode(short).count
+        precondition(size <= 12_000 && short.updated == phonePins.updated && short.face == phonePins.face)
+        precondition(phone.list(pins: short.notes, waiting: []).first == huge, "The list shows the whole pinned note")
+        _ = phonePins.remove([huge.id, gate.id], at: day + 4)
+        precondition(phonePins.face.isEmpty)
+        print("Watch and iPhone: \(first.rounds) messages for 401 notes, largest \(first.largest) bytes; edits, deletions, dictated and huge notes passed")
         print("Watch notes: dictation, delivery, waiting and list order passed")
         print("Watch pins: ordering, edits, persistence, full text, out-of-order sync, unpin and tap routes passed")
     }

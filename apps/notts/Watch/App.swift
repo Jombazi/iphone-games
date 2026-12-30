@@ -15,7 +15,8 @@ import WidgetKit
     private var opening = false
     var notes: [WatchPin] { library.list(pins: pins, waiting: waiting) }
     private var snapshot = WatchPins()
-    private var tasks: [WKWatchConnectivityRefreshBackgroundTask] = []
+    private var tasks: [WKRefreshBackgroundTask] = []
+    private var asking = false, askAgain = false
     private var pending: NSKeyValueObservation?
     private var activation: NSKeyValueObservation?
 
@@ -35,6 +36,9 @@ import WidgetKit
             library = try WatchFile.load(WatchLibrary.self, from: Self.libraryFile) ?? WatchLibrary()
             waiting = try WatchFile.load([WatchPin].self, from: Self.waitingFile) ?? []
         } catch { self.error = error.localizedDescription }
+        #if targetEnvironment(simulator)
+        followTest()
+        #endif
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         session.delegate = self
@@ -45,9 +49,49 @@ import WidgetKit
             DispatchQueue.main.async { self?.completeTasks() }
         }
         session.activate()
+        scheduleRefresh()
     }
 
-    func applicationDidBecomeActive() { sendWaiting() }
+    func applicationDidBecomeActive() { sendWaiting(); refresh() }
+
+    /// Starting the app now and then lets in pins the system was holding back.
+    private func scheduleRefresh() {
+        WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: .now + 15 * 60, userInfo: nil) { _ in }
+    }
+
+    /// Asks the iPhone for whatever is missing here. This starts Notts on the iPhone if needed.
+    private func refresh() {
+        guard !asking else { askAgain = true; return }
+        asking = true
+        Task {
+            defer { asking = false }
+            repeat {
+                askAgain = false
+                var more = true
+                while more {
+                    let session = WCSession.default
+                    guard session.activationState == .activated, session.isReachable else { return }
+                    do {
+                        let ask = try JSONEncoder().encode(WatchAsk(library: library, pins: snapshot.updated, waiting: waiting))
+                        guard let answer = try await Self.answer(to: ask) else { return }
+                        if let pins = answer.pins { try accept(pins) }
+                        var next = library
+                        next.take(answer)
+                        if next != library { try show(next) }
+                        more = answer.more
+                    } catch { return } // Out of reach. What is queued still arrives, and opening Notts asks again.
+                }
+            } while askAgain
+        }
+    }
+    /// WatchConnectivity answers on its own thread, so nothing here can belong to the main actor.
+    nonisolated private static func answer(to ask: Data) async throws -> WatchAnswer? {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<WatchAnswer?, Error>) in
+            WCSession.default.sendMessage(["notts-ask": ask], replyHandler: { reply in
+                done.resume(with: Result { try (reply["notts-answer"] as? Data).map { try JSONDecoder().decode(WatchAnswer.self, from: $0) } })
+            }, errorHandler: { done.resume(throwing: $0) })
+        }
+    }
 
     /// Opens dictation. Right after a launch there is nothing yet that could show it.
     func dictate(_ done: @escaping @MainActor (UUID) -> Void) {
@@ -83,7 +127,7 @@ import WidgetKit
         waiting.append(note)
         do { try WatchFile.save(waiting, to: Self.waitingFile) } catch { self.error = error.localizedDescription }
         WKInterfaceDevice.current().play(.success)
-        sendWaiting()
+        sendWaiting(); refresh()
     }
 
     /// The iPhone skips a note it already has, so sending one again is safe.
@@ -99,7 +143,8 @@ import WidgetKit
 
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
         for task in backgroundTasks {
-            if let connectivity = task as? WKWatchConnectivityRefreshBackgroundTask { tasks.append(connectivity) }
+            if task is WKApplicationRefreshBackgroundTask { scheduleRefresh(); tasks.append(task) }
+            else if task is WKWatchConnectivityRefreshBackgroundTask { tasks.append(task) }
             else { task.setTaskCompletedWithSnapshot(false) }
         }
         completeTasks()
@@ -119,45 +164,70 @@ import WidgetKit
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         Task { @MainActor [weak self] in
             if let error { self?.error = error.localizedDescription; self?.finishTasks() }
-            else { self?.sendWaiting(); self?.completeTasks() }
+            else { self?.sendWaiting(); self?.refresh(); self?.completeTasks() }
+        }
+    }
+
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        Task { @MainActor [weak self] in self?.refresh() }
+    }
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        Task { @MainActor [weak self] in self?.refresh() }
+    }
+    nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) { receive(context) }
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) { receive(userInfo) }
+
+    nonisolated private func receive(_ message: [String: Any]) {
+        guard let data = message["notts-pins"] as? Data else { return }
+        let result = Result { try JSONDecoder().decode(WatchPins.self, from: data) }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            do { try self.accept(result.get()) } catch { self.error = error.localizedDescription }
+            self.completeTasks()
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
-        if file.metadata?["notts-notes"] as? Bool == true {
-            let result = Result { try WatchFile.load(WatchLibrary.self, from: file.fileURL) }
-            DispatchQueue.main.async { [weak self] in self?.receiveLibrary(result) }
-            return
-        }
-        guard file.metadata?["notts-pins"] as? Bool == true else { return }
+        guard file.metadata?["notts-notes"] as? Bool == true else { return }
         // WatchConnectivity removes its file as soon as this callback returns.
-        let result = Result { try WatchPins.load(from: file.fileURL) }
-        DispatchQueue.main.async { [weak self] in self?.receive(result) }
+        let result = Result { try WatchFile.load(WatchLibrary.self, from: file.fileURL) }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            do { if let next = try result.get(), next.updated > self.library.updated { try self.show(next) } }
+            catch { self.error = error.localizedDescription }
+            self.completeTasks()
+        }
     }
 
-    private func receiveLibrary(_ result: Result<WatchLibrary?, Error>) {
-        defer { completeTasks() }
-        do {
-            guard let next = try result.get(), next.updated > library.updated else { return }
-            try WatchFile.save(next, to: Self.libraryFile)
-            library = next
-            let left = next.waiting(waiting)
-            if left != waiting { try WatchFile.save(left, to: Self.waitingFile); waiting = left }
-            error = nil
-        } catch { self.error = error.localizedDescription }
+    private func show(_ next: WatchLibrary) throws {
+        try WatchFile.save(next, to: Self.libraryFile)
+        library = next
+        let left = next.waiting(waiting)
+        if left != waiting { try WatchFile.save(left, to: Self.waitingFile); waiting = left }
+        error = nil
     }
 
-    private func receive(_ result: Result<WatchPins, Error>) {
-        defer { completeTasks() }
-        do {
-            var next = snapshot
-            guard next.accept(try result.get()) else { return }
-            guard let file = WatchPinStore.file else { throw WatchPinStore.StoreError.sharedGroup }
-            try next.save(to: file)
-            snapshot = next; pins = next.notes; error = nil
-            WidgetCenter.shared.reloadTimelines(ofKind: WatchPins.widgetKind)
-        } catch { self.error = error.localizedDescription }
+    private func accept(_ received: WatchPins) throws {
+        var next = snapshot
+        guard next.accept(received) else { return }
+        guard let file = WatchPinStore.file else { throw WatchPinStore.StoreError.sharedGroup }
+        try next.save(to: file)
+        snapshot = next; pins = next.notes; error = nil
+        WidgetCenter.shared.reloadTimelines(ofKind: WatchPins.widgetKind)
     }
+
+    #if targetEnvironment(simulator)
+    /// The pair test puts a file here in place of speaking.
+    private func followTest() {
+        guard ProcessInfo.processInfo.arguments.contains("-pairTest") else { return }
+        Task {
+            let step = FileManager.default.temporaryDirectory.appendingPathComponent("dictate")
+            while !FileManager.default.fileExists(atPath: step.path) { try? await Task.sleep(for: .milliseconds(300)) }
+            try? FileManager.default.removeItem(at: step)
+            if let note = WatchPin(dictated: "Buy bread") { add(note) }
+        }
+    }
+    #endif
 }
 
 @main struct NottsWatch: App {
@@ -168,7 +238,7 @@ import WidgetKit
     var body: some Scene {
         WindowGroup {
             if arguments.contains("-demoCard") {
-                PinCard(note: receiver.pins.first).frame(height: 72).border(.gray)
+                PinCard(note: arguments.contains("-demoBlank") ? nil : receiver.pins.first).frame(height: 72).border(.gray)
             } else {
                 screens.task { if arguments.contains("-demoNew") { new() } }
             }

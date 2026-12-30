@@ -35,7 +35,7 @@ with ZipFile(sys.argv[1]) as ipa:
     ):
         require(props['CFBundleIdentifier'] == identifier, f'Wrong bundle ID: {bundle}')
         require(props['CFBundleSupportedPlatforms'] == [platform], f'Wrong device platform: {bundle}')
-        require(props['CFBundleVersion'] == '13' and props['CFBundleShortVersionString'] == '4.8', f'Wrong test version: {bundle}')
+        require(props['CFBundleVersion'] == '14' and props['CFBundleShortVersionString'] == '4.8', f'Wrong test version: {bundle}')
         binary = ipa.read(f'{bundle}/{props["CFBundleExecutable"]}')
         require(struct.unpack_from('>I', binary)[0] in (0xcafebabe, 0xcafebabf, 0xcffaedfe, 0xcefaedfe), f'Invalid device executable: {bundle}')
     # Series 4 to 8 run arm64_32 (cputype 0x0200000c); without that slice the app can't install there.
@@ -57,4 +57,4 @@ with ZipFile(sys.argv[1]) as ipa:
             'Existing iPhone extensions are missing')
     require(f'{phone}/Assets.car' in files and f'{watch}/Assets.car' in files, 'Missing app icon assets')
     require(not any(p.endswith(('/embedded.mobileprovision', '/embedded.provisionprofile')) for p in files), 'Unexpected device provisioning in public IPA')
-    print('Verified Notts Watch test 4.8 (13): iPhone app, Watch companion, WidgetKit extension, icons and matching bundle IDs')
+    print('Verified Notts Watch test 4.8 (14): iPhone app, Watch companion, WidgetKit extension, icons and matching bundle IDs')
