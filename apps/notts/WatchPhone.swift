@@ -116,6 +116,7 @@ import OSLog
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        Self.log.notice("Watch link: state \(activationState.rawValue, privacy: .public), paired \(session.isPaired, privacy: .public), installed \(session.isWatchAppInstalled, privacy: .public), reachable \(session.isReachable, privacy: .public)")
         guard activationState == .activated else { return }
         Task { @MainActor [weak self] in self?.sendPins(); self?.sendFile() }
     }

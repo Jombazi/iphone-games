@@ -52,8 +52,31 @@ def expect(what, test, seconds):
     sys.exit(1)
 
 
-sim('launch', phone, app, '-nottsUITests', '-nottsSamples', '-pairTest')
-sim('launch', watch, wapp, '-pairTest')
+def applog(device, last='3m'):
+    return sim('spawn', device, 'log', 'show', '--last', last, '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)
+
+
+def launch():
+    sim('launch', phone, app, '-nottsUITests', '-nottsSamples', '-pairTest')
+    time.sleep(5)
+    sim('launch', watch, wapp, '-pairTest')
+
+
+# After installing, the iPhone simulator's connection service often can't list the Watch apps and then
+# delivers nothing to any app. Starting both simulators again clears that. Only this first contact is retried.
+for attempt in range(1, 5):
+    launch()
+    end = time.time() + 60
+    while time.time() < end and not titles(): time.sleep(1)
+    print(f'Start {attempt}: Watch has {len(titles())} notes\n' + '\n'.join(l for l in applog(phone, '2m').splitlines() if 'Watch' in l)[-1200:], flush=True)
+    if titles(): break
+    if attempt < 4:
+        for device in (watch, phone): sim('shutdown', device, check=False)
+        for device in (phone, watch):
+            sim('boot', device, check=False)
+            subprocess.run(['xcrun', 'simctl', 'bootstatus', device, '-b'], timeout=240, check=True, stdout=subprocess.DEVNULL)
+        time.sleep(20)
+print(sim('list', 'pairs'), flush=True)
 expect('The Watch gets all notes', lambda: len([t for t in titles() if t.startswith('Note ')]) == 150 and 'Heating' in ' '.join(titles()), 120)
 step(watch, wapp, 'dictate')
 expect('A note made on the Watch is saved on the iPhone and stays on the Watch', lambda: titles().count('Buy bread') == 1 and not waiting(), 30)

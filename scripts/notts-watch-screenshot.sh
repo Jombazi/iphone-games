@@ -2,6 +2,7 @@
 # Watch screens, then the real thing: both apps on a paired iPhone and Watch simulator.
 set -euo pipefail
 shots="$RUNNER_TEMP/notts-watch-shots"; mkdir -p "$shots"
+trap 'cp "$shots"/*.png "${BITRISE_DEPLOY_DIR:-$shots}/" 2>/dev/null || true' EXIT
 pair=$(python3 .github/ci/simulator-pair.py)
 phone=${pair% *}; watch=${pair#* }
 [[ -n "$phone" && -n "$watch" ]] || { echo 'No simulator pair'; exit 1; }
