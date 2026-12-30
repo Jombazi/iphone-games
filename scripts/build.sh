@@ -32,7 +32,7 @@ fi
 sources=("$app_dir/App.swift")
 test_flag=''
 if [[ "$watch_test" == true ]]; then
-  sources+=("$app_dir/WatchPins.swift" "$app_dir/WatchPhone.swift" "$app_dir/WatchSpeech.swift")
+  sources+=("$app_dir/WatchPins.swift" "$app_dir/WatchPhone.swift")
   test_flag=-DNOTTS_WATCH_TEST
 fi
 [[ -f "$app_dir/Shared.swift" ]] && sources+=("$app_dir/Shared.swift")
@@ -158,9 +158,6 @@ if app_config.get('interface_style'):
     info['UIUserInterfaceStyle'] = app_config['interface_style']  # also colours the launch screen
 if app_config.get('camera_usage'):
     info['NSCameraUsageDescription'] = app_config['camera_usage']
-for name, key in (('microphone_usage', 'NSMicrophoneUsageDescription'), ('speech_usage', 'NSSpeechRecognitionUsageDescription')):
-    if app_config.get(name):
-        info[key] = app_config[name]
 if icon_plist:
     with open(icon_plist, 'rb') as file:
         icon_info = plistlib.load(file)['CFBundleIcons']

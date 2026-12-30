@@ -8,8 +8,6 @@ struct WatchPin: Codable, Equatable, Identifiable {
     var date: Date? = nil
     /// Set when the text was shortened to fit in a message. The list has the whole text.
     var cut: Bool? = nil
-    /// Spoken on the Watch and not yet turned into text by the iPhone.
-    var audio: Bool? = nil
 }
 
 extension WatchPin {
@@ -148,56 +146,6 @@ struct WatchInbox {
     func notes() -> [WatchPin] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         return files.compactMap { try? WatchFile.load(WatchPin.self, from: $0) }.sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
-    }
-}
-
-/// Recordings from the Watch, kept on the iPhone until they are text.
-struct WatchRecordings {
-    let folder: URL
-    static let phone = WatchRecordings(folder: URL.applicationSupportDirectory.appendingPathComponent("WatchRecordings", isDirectory: true))
-    /// A message holds about 64 KB.
-    static let piece = 48_000
-    static func pieces(_ data: Data) -> [Data] {
-        stride(from: 0, to: data.count, by: piece).map { data.subdata(in: $0..<min($0 + piece, data.count)) }
-    }
-
-    private var files: FileManager { .default }
-    private func file(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString).appendingPathExtension("m4a") }
-    private func part(_ id: UUID, _ index: Int) -> URL { folder.appendingPathComponent("\(id.uuidString).\(index)").appendingPathExtension("part") }
-    func has(_ id: UUID) -> Bool { files.fileExists(atPath: file(id).path) }
-
-    /// True once every piece is here. A piece may come twice.
-    func add(_ data: Data, index: Int, of count: Int, id: UUID, date: Date) throws -> Bool {
-        if has(id) { return true }
-        guard count > 0, index >= 0, index < count else { return false }
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: part(id, index), options: .atomic)
-        let parts = (0..<count).map { part(id, $0) }
-        guard parts.allSatisfy({ files.fileExists(atPath: $0.path) }) else { return false }
-        var whole = Data()
-        for url in parts { whole.append(try Data(contentsOf: url)) }
-        try save(whole, id: id, date: date)
-        for url in parts { try? files.removeItem(at: url) }
-        return true
-    }
-    func save(_ data: Data, id: UUID, date: Date) throws {
-        guard !has(id) else { return }
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: file(id), options: .atomic)
-        try files.setAttributes([.modificationDate: date], ofItemAtPath: file(id).path)
-    }
-    func remove(_ id: UUID) {
-        let all = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for url in all where url.lastPathComponent.hasPrefix(id.uuidString) { try? files.removeItem(at: url) }
-    }
-    /// The oldest first.
-    func all() -> [(id: UUID, date: Date, url: URL)] {
-        let all = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return all.compactMap { url in
-            guard url.pathExtension == "m4a", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return nil }
-            let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            return (id, date ?? .now, url)
-        }.sorted { $0.date < $1.date }
     }
 }
 

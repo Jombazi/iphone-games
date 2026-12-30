@@ -16,14 +16,6 @@ def sim(*args, check=True):
 
 
 def data(device, bundle): return Path(sim('get_app_container', device, bundle, 'data'))
-# Files in the app's own folder, where the Watch keeps what its microphone records.
-def speak(name):
-    subprocess.run(['cp', f'{shots}/{name}.m4a', data(watch, wapp) / 'tmp/dictate.part'], check=True)
-    (data(watch, wapp) / 'tmp/dictate.part').rename(data(watch, wapp) / 'tmp/dictate.m4a')
-
-
-def count(word): return sum(word in t for t in titles())
-def taken(): return not (data(watch, wapp) / 'tmp/dictate.m4a').exists()
 def step(device, bundle, name): (data(device, bundle) / 'tmp').mkdir(exist_ok=True); (data(device, bundle) / 'tmp' / name).touch()
 def shot(device, name): sim('io', device, 'screenshot', f'{shots}/{name}.png', check=False)
 
@@ -95,7 +87,7 @@ def shows(word, name):
 
 
 def launch():
-    start(phone, app, '-nottsUITests', '-pairVault', '-nottsSamples', '-pairTest', '-speechLanguages', 'en-US,ar-SA')
+    start(phone, app, '-nottsUITests', '-pairVault', '-nottsSamples', '-pairTest')
     time.sleep(5)
     start(watch, wapp, '-pairTest')
 
@@ -118,11 +110,9 @@ for attempt in range(1, 5):
 print(sim('list', 'pairs'), flush=True)
 expect('The Watch gets all notes', lambda: len([t for t in titles() if t.startswith('Note ')]) == 150 and 'Heating' in ' '.join(titles()), 300)
 shows(max(support('WatchNotes.json')['notes'], key=lambda n: n.get('date') or 0)['title'][:10].strip(), 'pair-list')
-speak('english')
-expect('English speech is a note on the iPhone and back on the Watch as text', lambda: count('bread') == 1 and not waiting(), 180)
-shows('bread', 'pair-english')
-speak('arabic')
-expect('Arabic speech is a note on the iPhone and back on the Watch as text', lambda: count('الحليب') == 1 and not waiting(), 180)
+step(watch, wapp, 'dictate')
+expect('A note made on the Watch is saved on the iPhone and stays on the Watch', lambda: titles().count('Buy bread') == 1 and not waiting(), 180)
+shows('Buy bread', 'pair-new')
 step(phone, app, 'pin')
 expect('A pin reaches the open Watch app', lambda: pinned() and 'Heating' in pinned()[0], 120)
 step(phone, app, 'later')
@@ -136,13 +126,12 @@ time.sleep(12)
 expect('Taking a pin off reaches the Watch while its app is closed', lambda: pinned() == [], 60)
 start(watch, wapp, '-pairTest')
 expect('Changes made while it was closed arrive when it opens', lambda: 'While closed' in titles() and pinned() == [], 180)
-assert count('bread') == 1 and count('الحليب') == 1 and len(titles()) == len(set(titles())), 'A note is there twice'
+assert titles().count('Buy bread') == 1 and len(titles()) == len(set(titles())), 'A note is there twice'
 sim('terminate', phone, app)
 time.sleep(3)
-speak('english')
-expect('The Watch takes a recording while Notts is closed on the iPhone', taken, 30)
-expect('With Notts closed on the iPhone, the Watch starts it and gets the text back', lambda: count('bread') == 2 and not waiting(), 240)
+step(watch, wapp, 'dictate')
+expect('With Notts closed on the iPhone, the Watch starts it and the new note is saved', lambda: titles().count('Buy bread') == 2 and not waiting(), 240)
 assert len(titles()) > 150, 'The Watch lost notes'
-shows('bread', 'pair-woken')
+shows('Buy bread', 'pair-woken')
 print(sim('spawn', phone, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])
 print('Pair test passed', flush=True)

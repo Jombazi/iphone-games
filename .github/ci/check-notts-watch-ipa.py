@@ -48,7 +48,6 @@ with ZipFile(sys.argv[1]) as ipa:
         require(0x0200000c in kinds, f'No arm64_32 slice: {bundle} {[hex(k) for k in kinds]}')
         require('MinimumOSVersion' in props and props.get('UIDeviceFamily') == [4], f'Incomplete Watch plist: {bundle}')
     require(not any(p.endswith('.dylib') for p in files), 'Unexpected dylib in the package')
-    require(watch_info.get('NSMicrophoneUsageDescription') and watch_info.get('UIBackgroundModes') == ['audio'], 'The Watch app may not record')
     require(watch_info.get('WKCompanionAppBundleIdentifier') == bid, 'Incorrect Watch companion link')
     require(widget_info.get('NSExtension', {}).get('NSExtensionPointIdentifier') == 'com.apple.widgetkit-extension', 'Missing WidgetKit registration')
     for props, expected in ((phone_info, 'nottswatchtest'), (watch_info, 'nottswatch')):

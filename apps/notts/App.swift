@@ -12,8 +12,6 @@ import Security
         PinStore.carry = { await NotesModel.shared.carryTicks() }
         // The Watch can start Notts in the background to hand over a dictated note.
         WatchPhone.received = { Task { await NotesModel.shared.dictated() } }
-        WatchPhone.heard = { Task { await NotesModel.shared.heard() } }
-        WatchPhone.linked = { NotesModel.shared.prepareSpeech() }
         WatchPhone.prepare = { await NotesModel.shared.refreshWatch() }
         _ = LiveBridge.shared
     }
@@ -82,7 +80,6 @@ import Security
         let pairVault = FileManager.default.temporaryDirectory.appendingPathComponent("PairVault")
         if ProcessInfo.processInfo.arguments.contains("-pairVault") {
             UserDefaults.standard.set(true, forKey: "pairVault")
-            UserDefaults.standard.set(ProcessInfo.processInfo.environment["NOTTS_SPEECH_BOX"], forKey: "speechBox")
         } else if UserDefaults.standard.bool(forKey: "pairVault"), !ProcessInfo.processInfo.arguments.contains("-nottsUITests") {
             // Started by the Watch in the pair test, so without arguments.
             store = VaultStore(directory: pairVault)
@@ -97,9 +94,6 @@ import Security
             if TestServer.start() { endpoint = TestServer.address; username = "test"; password = "test"; savedPassword = "test" }
             #endif
             if ProcessInfo.processInfo.arguments.contains("-nottsSamples") { addSamples() }
-            if let file = ProcessInfo.processInfo.environment["NOTTS_RECORDING"].map(URL.init(fileURLWithPath:)), let data = try? Data(contentsOf: file) {
-                try? WatchRecordings.phone.save(data, id: UUID(), date: .now)
-            }
             for old in WatchInbox.phone.notes() { try? WatchInbox.phone.remove(old.id) }
             if ProcessInfo.processInfo.arguments.contains("-nottsDictated"), let note = WatchPin(dictated: "Buy bread") { try? WatchInbox.phone.add(note) }
             if ProcessInfo.processInfo.arguments.contains("-pairTest") { followPairTest() }
@@ -289,58 +283,6 @@ import Security
             }
         } catch { self.error = error.localizedDescription }
         return found
-    }
-    /// The languages of the keyboards. Kept from when Notts was open: in the background the list can lack some.
-    private var languages: [String] {
-        var seen: Set<String> = []
-        let codes = UITextInputMode.activeInputModes.compactMap(\.primaryLanguage).filter { $0 != "emoji" && $0 != "dictation" }
-        let new = (codes + Locale.preferredLanguages).filter { seen.insert(Locale(identifier: $0).language.languageCode?.identifier ?? $0).inserted }
-        if !codes.isEmpty, UIApplication.shared.applicationState != .background { UserDefaults.standard.set(new.prefix(4).joined(separator: ","), forKey: "speechLanguages") }
-        return UserDefaults.standard.string(forKey: "speechLanguages")?.components(separatedBy: ",") ?? new
-    }
-    private var preparing = false
-    /// Gets the models before the first recording comes.
-    func prepareSpeech() {
-        guard !preparing else { return }
-        preparing = true
-        let languages = languages
-        Task { do { try await NottsSpeech.prepare(languages) } catch { preparing = false } }
-    }
-    private var listening: Task<Void, Never>?
-    private var unread: Set<UUID> = []
-    /// Turns recordings from the Watch into notes. One that fails stays, and is tried again.
-    private func transcribe() async {
-        while let listening { await listening.value }
-        let task = Task {
-            defer { listening = nil }
-            for item in WatchRecordings.phone.all() {
-                do {
-                    if !dictatedIDs.contains(item.id) {
-                        var text = try await NottsSpeech.text(of: item.url, languages: languages)
-                        if text == nil {
-                            // No words were found, so the recording itself becomes the note.
-                            text = "Voice note\n" + (try await storeAttachments([NottsAttachment(name: "Voice note.m4a", data: Data(contentsOf: item.url), isImage: false)]))
-                        }
-                        if let text, let title = text.components(separatedBy: "\n").first {
-                            try WatchInbox.phone.add(WatchPin(id: item.id, title: title, text: text, date: item.date))
-                        }
-                    }
-                    WatchRecordings.phone.remove(item.id)
-                } catch {
-                    WatchPhone.log.error("Speech to text failed: \(String(describing: error), privacy: .public)")
-                    if UIApplication.shared.applicationState == .active, unread.insert(item.id).inserted { self.error = "A Watch recording couldn’t be turned into text yet. \(error.localizedDescription)" }
-                }
-            }
-        }
-        listening = task
-        await task.value
-    }
-    func readRecordings() async { if !WatchRecordings.phone.all().isEmpty { await transcribe() } }
-    func heard() async {
-        let time = BackgroundTime()
-        await transcribe()
-        await dictated()
-        time.end()
     }
     /// The Watch must never be told about a dictated note before `notes` has it, or the note disappears there.
     func refreshWatch(file: Bool = false) async {
@@ -899,7 +841,6 @@ struct EditorScreen: View {
         }
         for note in model.notes where live.activeIDs.contains(note.id.uuidString) { await live.refresh(note) }
         await loadInlineImages()
-        await model.readRecordings()
         await model.refreshWatch()
     }
 }

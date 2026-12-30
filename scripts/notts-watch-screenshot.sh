@@ -2,7 +2,7 @@
 # Watch screens, then the real thing: both apps on a paired iPhone and Watch simulator.
 set -euo pipefail
 shots="$RUNNER_TEMP/notts-watch-shots"; mkdir -p "$shots"
-trap 'cp "$shots"/*.png "$shots"/*.m4a "${BITRISE_DEPLOY_DIR:-$shots}/" 2>/dev/null || true' EXIT
+trap 'cp "$shots"/*.png "${BITRISE_DEPLOY_DIR:-$shots}/" 2>/dev/null || true' EXIT
 pair=$(python3 .github/ci/simulator-pair.py)
 phone=${pair% *}; watch=${pair#* }
 [[ -n "$phone" && -n "$watch" ]] || { echo 'No simulator pair'; exit 1; }
@@ -36,10 +36,8 @@ if [[ "${ONLY_TESTS:-}" != pair ]]; then
 shot watch-list
 shot watch-card -demoCard
 shot watch-blank -demoCard -demoBlank
-shot watch-recording -demoNew -demoLevel
-xcrun simctl privacy "$watch" grant microphone "$wapp" || true
 shot watch-new -demoNew
-# Still running after dictation was asked for, so it didn't crash.
+# Still running after text entry was opened, so it didn't crash.
 running=$(xcrun simctl spawn "$watch" launchctl list)
 [[ "$running" == *"$wapp"* ]] || { echo 'The Watch app stopped'; exit 1; }
 xcrun simctl terminate "$watch" "$wapp"
@@ -47,7 +45,6 @@ xcrun simctl terminate "$watch" "$wapp"
 echo 'Transfer between iPhone and Watch: tested on its own with ONLY_TESTS=pair'; exit 0
 fi
 
-bash scripts/notts-speech-test.sh "$shots"
 ui=$(python3 .github/ci/notts-ui-project.py "$RUNNER_TEMP/notts-pair")
 xcodebuild -quiet -project "$ui" -scheme Notts -configuration Debug -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$RUNNER_TEMP/phone-derived" build
 phone_app="$RUNNER_TEMP/phone-derived/Build/Products/Debug-iphonesimulator/Notts.app"
@@ -57,10 +54,6 @@ xcrun simctl install "$phone" "$phone_app"
 xcrun simctl install "$watch" "$watch_app"
 xcrun swiftc -O .github/ci/screen-text.swift -o "$RUNNER_TEMP/screen-text"
 export SCREEN_TEXT="$RUNNER_TEMP/screen-text"
-export SIMCTL_CHILD_NOTTS_SPEECH_BOX="$RUNNER_TEMP/speech-box"
-mkdir -p "$SIMCTL_CHILD_NOTTS_SPEECH_BOX"
-"$RUNNER_TEMP/WatchSpeechTests" -serve "$SIMCTL_CHILD_NOTTS_SPEECH_BOX" & server=$!
-trap 'kill $server 2>/dev/null; cp "$shots"/*.png "$shots"/*.m4a "${BITRISE_DEPLOY_DIR:-$shots}/" 2>/dev/null || true' EXIT
 # A simulator's first start keeps the machine busy for a while.
 for _ in $(seq 30); do
   load=$(sysctl -n vm.loadavg | awk '{print int($2)}'); [[ $load -lt 6 ]] && break; sleep 10
