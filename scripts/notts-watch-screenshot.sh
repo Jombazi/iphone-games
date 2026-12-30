@@ -19,7 +19,7 @@ for device in "$phone" "$watch"; do
   python3 -c 'import subprocess,sys; subprocess.run(["xcrun", "simctl", "bootstatus", sys.argv[1], "-b"], timeout=240, check=True, stdout=subprocess.DEVNULL)' "$device"
 done
 xcrun simctl install "$watch" "$watch_app"
-app=com.jombazi.nottsapp; wapp=$app.watchkitapp
+app=com.jombazi.nottsnotes; wapp=$app.watchkitapp
 shot() {
   local name=$1; shift
   xcrun simctl terminate "$watch" "$wapp" 2>/dev/null || true

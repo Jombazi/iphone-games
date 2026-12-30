@@ -5,7 +5,7 @@ import OSLog
 
 /// Pins go to the Watch by the route Apple gives watch faces. Notes go when the Watch asks for them, and as a file in between.
 @MainActor final class WatchPhone: NSObject, WCSessionDelegate {
-    nonisolated private static let log = Logger(subsystem: "com.jombazi.nottsapp", category: "WatchConnectivity")
+    nonisolated private static let log = Logger(subsystem: "com.jombazi.nottsnotes", category: "WatchConnectivity")
     private static let spool = URL.applicationSupportDirectory.appendingPathComponent("WatchTransfers", isDirectory: true)
     static let file = URL.applicationSupportDirectory.appendingPathComponent(WatchPins.filename)
     private static let faceKey = "watchFace"

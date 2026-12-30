@@ -4,7 +4,7 @@ import OSLog
 
 /// Fetches the pinned note, and tells the server where Apple reaches this complication.
 private enum PinServer {
-    private static let log = Logger(subsystem: "com.jombazi.nottsapp", category: "Complication")
+    private static let log = Logger(subsystem: "com.jombazi.nottsnotes", category: "Complication")
     private static let tokenKey = "pushToken"
     private static let file = WatchPinStore.file?.deletingLastPathComponent().appendingPathComponent(WatchFace.filename)
     private struct Ask: Encodable {
