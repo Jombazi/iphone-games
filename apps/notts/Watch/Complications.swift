@@ -1,5 +1,43 @@
 import SwiftUI
 import WidgetKit
+import OSLog
+
+/// Fetches the pinned note, and tells the server where Apple reaches this complication.
+private enum PinServer {
+    private static let log = Logger(subsystem: "com.jombazi.nottswatchtest", category: "Complication")
+    private static let tokenKey = "pushToken"
+    private static let file = WatchPinStore.file?.deletingLastPathComponent().appendingPathComponent(WatchFace.filename)
+    private struct Ask: Encodable {
+        let token: String?
+        let environment: String
+    }
+
+    static func load() -> WatchFace? {
+        guard let file else { return nil }
+        return (try? WatchFile.load(WatchFace.self, from: file)) ?? nil
+    }
+    /// The system hands over a token once, so it is saved first and then goes along with every request.
+    static func keep(_ token: Data) {
+        UserDefaults.standard.set(token.map { String(format: "%02x", $0) }.joined(), forKey: tokenKey)
+    }
+    static func refresh() async {
+        guard let push = WatchPush.shared, let file else { return }
+        do {
+            let ask = Ask(token: UserDefaults.standard.string(forKey: tokenKey), environment: "production")
+            let answer = try await push.put("widget", try JSONEncoder().encode(ask))
+            try WatchFile.save(try JSONDecoder().decode(WatchFace.self, from: answer), to: file)
+        } catch { log.error("Could not fetch the pin: \(error.localizedDescription, privacy: .private)") }
+    }
+}
+
+@available(watchOS 26.0, *)
+struct PinPushHandler: WidgetPushHandler {
+    init() {}
+    func pushTokenDidChange(_ pushInfo: WidgetPushInfo, widgets: [WidgetInfo]) {
+        PinServer.keep(pushInfo.token)
+        Task { await PinServer.refresh() }
+    }
+}
 
 private struct PinEntry: TimelineEntry {
     let date: Date
@@ -18,11 +56,15 @@ private struct PinProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<PinEntry>) -> Void) {
-        completion(Timeline(entries: [entry()], policy: showNote ? .after(.now + 30 * 60) : .never))
+        guard showNote else { return completion(Timeline(entries: [entry()], policy: .never)) }
+        Task {
+            await PinServer.refresh()
+            completion(Timeline(entries: [entry()], policy: .after(.now + 30 * 60)))
+        }
     }
 
     private func entry() -> PinEntry {
-        PinEntry(date: .now, note: showNote ? (try? WatchPinStore.load())?.notes.first : nil)
+        PinEntry(date: .now, note: showNote ? WatchFace.shown(pins: try? WatchPinStore.load(), face: PinServer.load()) : nil)
     }
 }
 
@@ -61,6 +103,13 @@ private struct DictateButton: Widget {
 
 private struct PinPreview: Widget {
     var body: some WidgetConfiguration {
+        if #available(watchOS 26.0, *) {
+            return configuration.pushHandler(PinPushHandler.self)
+        } else {
+            return configuration
+        }
+    }
+    private var configuration: some WidgetConfiguration {
         StaticConfiguration(kind: WatchPins.widgetKind, provider: PinProvider(showNote: true)) { entry in
             PinCard(note: entry.note)
                 .privacySensitive(entry.note != nil)

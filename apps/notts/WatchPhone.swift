@@ -9,6 +9,8 @@ import OSLog
     private static let spool = URL.applicationSupportDirectory.appendingPathComponent("WatchTransfers", isDirectory: true)
     static let file = URL.applicationSupportDirectory.appendingPathComponent(WatchPins.filename)
     private static let faceKey = "watchFace"
+    private static let pushedKey = "watchFacePushed"
+    private var pushing = false
     private var pins = WatchPins()
     private var sentPins: Date?
     private var library = WatchLibrary()
@@ -34,6 +36,7 @@ import OSLog
 
     func send(_ snapshot: WatchPins) {
         pins = snapshot
+        pushFace()
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         if session.delegate !== self {
@@ -41,6 +44,29 @@ import OSLog
             session.activate()
         }
         sendPins()
+    }
+    /// Before watchOS 27 a closed Watch app isn't told about a pin, so Apple's push service tells the complication.
+    private func pushFace() {
+        guard let push = WatchPush.shared, !pushing, pins.updated != .distantPast,
+              UserDefaults.standard.stringArray(forKey: Self.pushedKey) != pins.face,
+              let body = try? JSONEncoder().encode(WatchFace(pins)) else { return }
+        let face = pins.face
+        pushing = true
+        Task { @MainActor in
+            // Here, because the first call comes before the app has finished starting.
+            let time = BackgroundTime()
+            defer { time.end() }
+            var sent = false
+            for attempt in 0..<3 where !sent {
+                if attempt > 0 { try? await Task.sleep(for: .seconds(3)) }
+                do { _ = try await push.put("pin", body); sent = true }
+                catch { Self.log.error("Could not push the pin: \(error.localizedDescription, privacy: .private)") }
+            }
+            self.pushing = false
+            guard sent else { return }
+            UserDefaults.standard.set(face, forKey: Self.pushedKey)
+            self.pushFace()
+        }
     }
     private func sendPins() {
         guard let session = ready, pins.updated != .distantPast, sentPins != pins.updated else { return }

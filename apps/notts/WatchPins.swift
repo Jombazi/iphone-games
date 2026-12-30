@@ -225,6 +225,47 @@ struct WatchPins: Codable, Equatable {
     }
 }
 
+/// The pinned note as the push server keeps it, so the large complication can fetch it without the Watch app.
+struct WatchFace: Codable, Equatable {
+    static let filename = "WatchFace.json"
+    var updated: Date
+    var note: WatchPin?
+
+    /// The newer of what the Watch app was told and what the server said.
+    static func shown(pins: WatchPins?, face: WatchFace?) -> WatchPin? {
+        if let face, face.updated >= (pins?.updated ?? .distantPast) { return face.note }
+        return pins?.notes.first
+    }
+}
+extension WatchFace {
+    init(_ pins: WatchPins) {
+        let short = pins.short()
+        self.init(updated: short.updated, note: short.notes.first)
+    }
+}
+
+/// The push server. Its address and key go into Info.plist when the app is signed; without them nothing is sent.
+struct WatchPush {
+    let server: URL
+    let key: String
+    static let shared: WatchPush? = {
+        guard let text = Bundle.main.object(forInfoDictionaryKey: "PushServer") as? String, let server = URL(string: text), server.scheme == "https",
+              let key = Bundle.main.object(forInfoDictionaryKey: "PushKey") as? String, !key.isEmpty else { return nil }
+        return WatchPush(server: server, key: key)
+    }()
+
+    func put(_ path: String, _ body: Data) async throws -> Data {
+        var request = URLRequest(url: server.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.httpMethod = "PUT"
+        request.httpBody = body
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return data
+    }
+}
+
 enum WatchRoute: Equatable {
     case list, new, note(UUID)
     static let scheme = "nottswatch"
