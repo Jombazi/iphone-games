@@ -51,7 +51,12 @@ phone_app="$RUNNER_TEMP/phone-derived/Build/Products/Debug-iphonesimulator/Notts
 mkdir -p "$phone_app/Watch"; cp -R "$watch_app" "$phone_app/Watch/"
 codesign --force --sign - "$phone_app"
 xcrun simctl install "$phone" "$phone_app"
-xcrun simctl install "$watch" "$watch_app"
+# The iPhone simulator may be putting the same app on the Watch at this moment, and then this is refused.
+for try in 1 2 3 4 5 6; do
+  sleep 5
+  xcrun simctl install "$watch" "$watch_app" && break
+  [[ $try -lt 6 ]] || exit 1
+done
 xcrun swiftc -O .github/ci/screen-text.swift -o "$RUNNER_TEMP/screen-text"
 export SCREEN_TEXT="$RUNNER_TEMP/screen-text"
 # A simulator's first start keeps the machine busy for a while.
