@@ -320,6 +320,37 @@
         "entitlements": [],
         "privacy": {}
       }
+    },
+    {
+      "name": "FeedWire",
+      "bundleIdentifier": "com.jombazi.feedwireapp",
+      "developerName": "Jombazi",
+      "subtitle": "FreshRSS reader based on NetNewsWire.",
+      "localizedDescription": "Read your FreshRSS feeds, with article summaries and notifications for the feeds you choose. Based on NetNewsWire (MIT License).",
+      "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/feedwire/Icon.png",
+      "tintColor": "#2F80ED",
+      "category": "news",
+      "version": "9.0",
+      "versionDate": "2026-12-30",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/feedwire-9/feedwire-v9.0.ipa",
+      "size": 8775187,
+      "versions": [
+        {
+          "version": "9.0",
+          "buildVersion": "9",
+          "date": "2026-12-30",
+          "localizedDescription": "First version in this source. It has a new app ID, so it installs beside the earlier FeedWire.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/feedwire-9/feedwire-v9.0.ipa",
+          "size": 8775187,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPhotoLibraryAddUsageDescription": "Grant permission to save images from the article."
+        }
+      }
     }
   ],
   "news": []
