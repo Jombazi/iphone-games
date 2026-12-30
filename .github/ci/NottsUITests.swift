@@ -779,6 +779,36 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
         XCTAssertFalse(livePins.isEnabled)
     }
+    /// The share sheet opens `notts://save`: the note and its picture are saved and nothing goes to the Lock Screen. `pin` still pins.
+    @MainActor func testSharingSavesWithoutPinning() throws {
+        let (app, editor) = launch(typing: "Milk")
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).pngData { context in
+            UIColor.systemTeal.setFill(); context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        }
+        func open(_ action: String, _ text: String) {
+            var link = URLComponents(); link.scheme = "notts"; link.host = action
+            link.queryItems = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "img", value: picture.base64EncodedString())]
+            app.open(link.url!)
+            let shown = expectation(for: NSPredicate(format: "value CONTAINS %@", text), evaluatedWith: editor)
+            wait(for: [shown], timeout: 15)
+            sleep(2)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+            app.buttons["library.open"].tap()
+            XCTAssertTrue(row(app, text).waitForExistence(timeout: 5))
+            sleep(1); shot("shared-" + action)
+        }
+        let livePins = app.buttons["Live pins"].firstMatch
+        open("save", "Shared words")
+        XCTAssertFalse(livePins.isEnabled)
+        app.navigationBars["Notes"].buttons["Done"].tap(); sleep(1)
+        open("pin", "Pinned words")
+        XCTAssertTrue(livePins.isEnabled)
+        touch(livePins)
+        let unpin = app.buttons["Unpin"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5))
+        unpin.tap()
+        XCTAssertTrue(unpin.waitForNonExistence(timeout: 5))
+    }
     /// Opening a note never takes it out of its folder. A new note starts in the chosen folder, and any note can move.
     @MainActor func testFoldersKeepTheirNotesAndTakeNewOnes() throws {
         let (app, editor) = launch(["-newNoteFolder", "Work"], typing: "Budget")

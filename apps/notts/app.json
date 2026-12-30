@@ -1,7 +1,7 @@
 {
-  "bundle_id": "com.jombazi.notts",
+  "bundle_id": "com.jombazi.nottsapp",
   "title": "Notts",
-  "version": "4.7",
+  "version": "4.8",
   "url_schemes": ["notts"],
   "widget_min_ios": "18.0",
   "min_ios": "18.0",
