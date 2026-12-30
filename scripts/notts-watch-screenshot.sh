@@ -31,6 +31,7 @@ shot() {
   sleep 6
   xcrun simctl io "$watch" screenshot "$shots/$name.png"
 }
+if [[ "${ONLY_TESTS:-}" == pair ]]; then sudo mdutil -a -i off >/dev/null 2>&1 || true; fi
 if [[ "${ONLY_TESTS:-}" != pair ]]; then
 shot watch-list
 shot watch-card -demoCard
@@ -58,4 +59,8 @@ export SIMCTL_CHILD_NOTTS_SPEECH_BOX="$RUNNER_TEMP/speech-box"
 mkdir -p "$SIMCTL_CHILD_NOTTS_SPEECH_BOX"
 "$RUNNER_TEMP/WatchSpeechTests" -serve "$SIMCTL_CHILD_NOTTS_SPEECH_BOX" & server=$!
 trap 'kill $server 2>/dev/null; cp "$shots"/*.png "$shots"/*.m4a "${BITRISE_DEPLOY_DIR:-$shots}/" 2>/dev/null || true' EXIT
+# A simulator's first start keeps the machine busy for a while.
+for _ in $(seq 30); do
+  load=$(sysctl -n vm.loadavg | awk '{print int($2)}'); [[ $load -lt 6 ]] && break; sleep 10
+done
 python3 .github/ci/notts-watch-pair.py "$phone" "$watch" "$app" "$shots"

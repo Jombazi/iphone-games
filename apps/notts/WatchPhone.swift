@@ -91,7 +91,7 @@ import OSLog
 
     private struct Reply: @unchecked Sendable { let send: ([String: Any]) -> Void }
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
-        let reply = Reply(send: replyHandler)
+        let reply = Reply(send: replyHandler), start = Date()
         if let piece = message["notts-recording"] as? Data { return reply.send(["whole": Self.keep(piece, message)]) }
         guard let data = message["notts-ask"] as? Data, let ask = try? JSONDecoder().decode(WatchAsk.self, from: data) else { return reply.send([:]) }
         for note in ask.waiting where note.audio != true { Self.keep(note) }
@@ -106,7 +106,7 @@ import OSLog
                 Self.log.notice("The Watch asked, no notes ready; installed \(WCSession.default.isWatchAppInstalled, privacy: .public)")
                 return reply.send([:])
             }
-            Self.log.notice("The Watch asked: \(answer.changed.count, privacy: .public) of \(self.library.notes.count, privacy: .public) notes, \(data.count, privacy: .public) bytes; installed \(WCSession.default.isWatchAppInstalled, privacy: .public)")
+            Self.log.notice("The Watch asked: \(answer.changed.count, privacy: .public) of \(self.library.notes.count, privacy: .public) notes, \(data.count, privacy: .public) bytes in \(Int(Date().timeIntervalSince(start) * 1000), privacy: .public) ms; installed \(WCSession.default.isWatchAppInstalled, privacy: .public)")
             if answer.large { self.fileWanted = true; self.sendFile() }
             reply.send(["notts-answer": data])
         }

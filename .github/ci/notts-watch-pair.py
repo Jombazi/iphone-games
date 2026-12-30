@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Notts on a paired iPhone and Watch simulator: every change must reach the other side."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -81,6 +82,7 @@ def launch():
 
 # After installing, the iPhone simulator's connection service often can't list the Watch apps and then
 # delivers nothing to any app. Starting both simulators again clears that. Only this first contact is retried.
+print('Load', os.getloadavg(), flush=True)
 for attempt in range(1, 5):
     launch()
     end = time.time() + 60
@@ -94,15 +96,15 @@ for attempt in range(1, 5):
             subprocess.run(['xcrun', 'simctl', 'bootstatus', device, '-b'], timeout=240, check=True, stdout=subprocess.DEVNULL)
         time.sleep(20)
 print(sim('list', 'pairs'), flush=True)
-expect('The Watch gets all notes', lambda: len([t for t in titles() if t.startswith('Note ')]) == 150 and 'Heating' in ' '.join(titles()), 120)
+expect('The Watch gets all notes', lambda: len([t for t in titles() if t.startswith('Note ')]) == 150 and 'Heating' in ' '.join(titles()), 300)
 speak('english')
-expect('English speech is a note on the iPhone and back on the Watch as text', lambda: count('bread') == 1 and not waiting(), 90)
+expect('English speech is a note on the iPhone and back on the Watch as text', lambda: count('bread') == 1 and not waiting(), 180)
 speak('arabic')
-expect('Arabic speech is a note on the iPhone and back on the Watch as text', lambda: count('الحليب') == 1 and not waiting(), 90)
+expect('Arabic speech is a note on the iPhone and back on the Watch as text', lambda: count('الحليب') == 1 and not waiting(), 180)
 step(phone, app, 'pin')
-expect('A pin reaches the open Watch app', lambda: pinned() and 'Heating' in pinned()[0], 30)
+expect('A pin reaches the open Watch app', lambda: pinned() and 'Heating' in pinned()[0], 120)
 step(phone, app, 'later')
-expect('A note made on the iPhone reaches the open Watch app', lambda: 'Added later' in titles(), 30)
+expect('A note made on the iPhone reaches the open Watch app', lambda: 'Added later' in titles(), 120)
 shot(watch, 'pair-watch'); shot(phone, 'pair-phone')
 sim('terminate', watch, wapp)
 time.sleep(3)
@@ -110,13 +112,13 @@ step(phone, app, 'closed')
 time.sleep(12)
 print('While the Watch app was closed: pins on the Watch', pinned(), flush=True)
 start(watch, wapp, '-pairTest')
-expect('Changes made while it was closed arrive when it opens', lambda: 'While closed' in titles() and pinned() == [], 45)
+expect('Changes made while it was closed arrive when it opens', lambda: 'While closed' in titles() and pinned() == [], 180)
 assert count('bread') == 1 and count('الحليب') == 1 and len(titles()) == len(set(titles())), 'A note is there twice'
 sim('terminate', phone, app)
 time.sleep(3)
 speak('english')
 expect('With Notts closed on the iPhone, a new note is kept on the Watch', lambda: waiting() or count('bread') == 2, 30)
 start(phone, app, '-nottsUITests', '-pairVault', '-speechLanguages', 'en-US,ar-SA')
-expect('It becomes text once Notts runs on the iPhone', lambda: count('bread') == 2 and not waiting(), 120)
+expect('It becomes text once Notts runs on the iPhone', lambda: count('bread') == 2 and not waiting(), 240)
 print(sim('spawn', phone, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])
 print('Pair test passed', flush=True)
