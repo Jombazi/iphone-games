@@ -108,6 +108,14 @@ def move(value, old_team: str, team: str, old_id: str, bundle: str, old_group: s
     return prefix + rest
 
 
+def keychain_groups(bundle: str) -> dict:
+    """The app only accepts keychain names with these endings. As App Groups they reach
+    the extensions with any signer, while keychain groups get narrowed to each bundle ID."""
+    owner = "group." + ".".join(bundle.split(".")[:2])
+    main = owner + ".ai.nousresearch.hermes.mobile"
+    return {"HMKeychainGroup": main, "NotificationKeychainGroup": main + ".notifications"}
+
+
 def patch_ipa(source: Path, dylib: Path, target: Path, bundle: str, title: str, team: str, group: str, push: str) -> None:
     if not re.fullmatch(r"[A-Z0-9]{10}", team):
         raise SystemExit("the team ID has 10 letters and digits")
@@ -146,6 +154,9 @@ def patch_ipa(source: Path, dylib: Path, target: Path, bundle: str, title: str, 
             binary.write_bytes(data)
             info = move(info, *ids)
             info["CFBundleDisplayName"] = info["CFBundleDisplayName"].replace(old_title, title)
+            shared = {k: v for k, v in keychain_groups(bundle).items() if k in info}
+            info.update(shared)
+            rights["com.apple.security.application-groups"] = [old_group, *shared.values()]
             if part == app:
                 info["HMPushRelayURL"] = push
             (part / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
