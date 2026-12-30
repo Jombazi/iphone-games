@@ -100,9 +100,9 @@ import Foundation
         _ = phonePins.remove([huge.id, gate.id], at: day + 4)
         precondition(phonePins.face.isEmpty)
         // A recording comes in pieces, in any order, some twice.
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let box = WatchRecordings(folder: folder), sound = Data((0..<130_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) }), voice = UUID(), other = UUID()
+        let recordings = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: recordings) }
+        let box = WatchRecordings(folder: recordings), sound = Data((0..<130_000).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) }), voice = UUID(), other = UUID()
         let pieces = WatchRecordings.pieces(sound)
         precondition(pieces.count == 3 && pieces.reduce(Data(), +) == sound && WatchRecordings.pieces(Data()).isEmpty)
         var whole = try box.add(pieces[2], index: 2, of: 3, id: voice, date: day)
