@@ -74,6 +74,25 @@ def start(device, bundle, *args):
     sys.exit(f'{bundle} did not start: {done.stderr}')
 
 
+def words(name):
+    shot(watch, name)
+    done = subprocess.run([os.environ['SCREEN_TEXT'], f'{shots}/{name}.png'], capture_output=True, text=True, timeout=120, check=True)
+    return ' '.join(done.stdout.split())
+
+
+def shows(word, name):
+    """The saved file is not enough: the note must be on the Watch's screen, without the app being opened again."""
+    end = time.time() + 40
+    while True:
+        text = words(name)
+        if word in text and 'No notes' not in text: print(f'ok  The Watch screen shows "{word}": {text[:160]}', flush=True); return
+        if time.time() > end: break
+        time.sleep(3)
+    start(watch, wapp, '-pairTest'); time.sleep(4)
+    print(f'FAILED  The Watch screen does not show "{word}": {text[:300]}\nAfter bringing the app to the front: {words(name + "-front")[:300]}', flush=True)
+    sys.exit(1)
+
+
 def launch():
     start(phone, app, '-nottsUITests', '-pairVault', '-nottsSamples', '-pairTest', '-speechLanguages', 'en-US,ar-SA')
     time.sleep(5)
@@ -97,14 +116,17 @@ for attempt in range(1, 5):
         time.sleep(20)
 print(sim('list', 'pairs'), flush=True)
 expect('The Watch gets all notes', lambda: len([t for t in titles() if t.startswith('Note ')]) == 150 and 'Heating' in ' '.join(titles()), 300)
+shows(max(support('WatchNotes.json')['notes'], key=lambda n: n.get('date') or 0)['title'][:10].strip(), 'pair-list')
 speak('english')
 expect('English speech is a note on the iPhone and back on the Watch as text', lambda: count('bread') == 1 and not waiting(), 180)
+shows('bread', 'pair-english')
 speak('arabic')
 expect('Arabic speech is a note on the iPhone and back on the Watch as text', lambda: count('الحليب') == 1 and not waiting(), 180)
 step(phone, app, 'pin')
 expect('A pin reaches the open Watch app', lambda: pinned() and 'Heating' in pinned()[0], 120)
 step(phone, app, 'later')
 expect('A note made on the iPhone reaches the open Watch app', lambda: 'Added later' in titles(), 120)
+shows('Added later', 'pair-later')
 shot(watch, 'pair-watch'); shot(phone, 'pair-phone')
 sim('terminate', watch, wapp)
 time.sleep(3)

@@ -55,6 +55,8 @@ mkdir -p "$phone_app/Watch"; cp -R "$watch_app" "$phone_app/Watch/"
 codesign --force --sign - "$phone_app"
 xcrun simctl install "$phone" "$phone_app"
 xcrun simctl install "$watch" "$watch_app"
+xcrun swiftc -O .github/ci/screen-text.swift -o "$RUNNER_TEMP/screen-text"
+export SCREEN_TEXT="$RUNNER_TEMP/screen-text"
 export SIMCTL_CHILD_NOTTS_SPEECH_BOX="$RUNNER_TEMP/speech-box"
 mkdir -p "$SIMCTL_CHILD_NOTTS_SPEECH_BOX"
 "$RUNNER_TEMP/WatchSpeechTests" -serve "$SIMCTL_CHILD_NOTTS_SPEECH_BOX" & server=$!

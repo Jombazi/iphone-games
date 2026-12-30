@@ -21,6 +21,7 @@ import Foundation
     }
     /// Answers for an app in the simulator until it is stopped.
     static func serve(_ box: URL) async throws {
+        setvbuf(stdout, nil, _IOLBF, 0)
         while true {
             for url in try FileManager.default.contentsOfDirectory(at: box, includingPropertiesForKeys: nil) where url.pathExtension == "m4a" {
                 let base = url.deletingPathExtension()

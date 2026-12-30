@@ -52,6 +52,17 @@ import WidgetKit
         }
         session.activate()
         scheduleRefresh()
+        keepAsking()
+    }
+
+    /// The iPhone can't always reach this app, so while Notts is on screen it asks too. Often when text is due.
+    private func keepAsking() {
+        Task {
+            while true {
+                try? await Task.sleep(for: .seconds(waiting.isEmpty ? 15 : 3))
+                if WKApplication.shared().applicationState != .background { sendWaiting(); refresh() }
+            }
+        }
     }
 
     func applicationDidBecomeActive() { sendWaiting(); refresh() }
@@ -263,19 +274,23 @@ import WidgetKit
 
 @main struct NottsWatch: App {
     @WKApplicationDelegateAdaptor private var receiver: WatchReceiver
+    var body: some Scene { WindowGroup { WatchScreens(receiver: receiver) } }
+}
+
+/// A view of its own, so that it follows every change of the notes.
+private struct WatchScreens: View {
+    @ObservedObject var receiver: WatchReceiver
     @StateObject private var recorder = Recorder()
     @State private var path: [UUID] = []
     private let arguments = ProcessInfo.processInfo.arguments
 
-    var body: some Scene {
-        WindowGroup {
-            if arguments.contains("-demoCard") {
-                PinCard(note: arguments.contains("-demoBlank") ? nil : receiver.pins.first).frame(height: 72).border(.gray)
-            } else {
-                ZStack { if recorder.phase == .off { screens } else { RecordScreen(recorder: recorder) } }
-                    .onOpenURL { open($0) }
-                    .task { if arguments.contains("-demoNew") { new() } }
-            }
+    var body: some View {
+        if arguments.contains("-demoCard") {
+            PinCard(note: arguments.contains("-demoBlank") ? nil : receiver.pins.first).frame(height: 72).border(.gray)
+        } else {
+            ZStack { if recorder.phase == .off { screens } else { RecordScreen(recorder: recorder) } }
+                .onOpenURL { open($0) }
+                .task { if arguments.contains("-demoNew") { new() } }
         }
     }
 
