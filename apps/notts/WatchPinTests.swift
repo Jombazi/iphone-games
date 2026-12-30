@@ -37,7 +37,8 @@ import Foundation
         precondition(WatchPin(dictated: "  \n ") == nil)
         let milk = WatchPin(dictated: " Buy milk\nand bread ", at: day)!
         precondition(milk.title == "Buy milk" && milk.text == "Buy milk\nand bread" && milk.date == day)
-        precondition(WatchPin(message: try milk.message()) == milk && WatchPin(message: ["notts-pins": true]) == nil)
+        let message = try milk.message()
+        precondition(WatchPin(message: message) == milk && WatchPin(message: ["notts-pins": true]) == nil)
         let inbox = WatchInbox(folder: folder.appendingPathComponent("inbox"))
         precondition(inbox.notes().isEmpty)
         try inbox.add(milk); try inbox.add(milk)
@@ -53,9 +54,10 @@ import Foundation
         library.received = []; library.notes.append(milk)
         precondition(library.waiting([milk]).isEmpty && library.list(pins: [], waiting: [milk]).filter { $0.id == milk.id }.count == 1)
         let saved = folder.appendingPathComponent(WatchLibrary.filename)
-        precondition(try WatchFile.load(WatchLibrary.self, from: saved) == nil)
+        let missing = try WatchFile.load(WatchLibrary.self, from: saved)
         try WatchFile.save(library, to: saved)
-        precondition(try WatchFile.load(WatchLibrary.self, from: saved) == library)
+        let reloaded = try WatchFile.load(WatchLibrary.self, from: saved)
+        precondition(missing == nil && reloaded == library)
         print("Watch notes: dictation, delivery, waiting and list order passed")
         print("Watch pins: ordering, edits, persistence, full text, out-of-order sync, unpin and tap routes passed")
     }
