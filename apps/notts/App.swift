@@ -290,12 +290,12 @@ import Security
         } catch { self.error = error.localizedDescription }
         return found
     }
-    /// The languages of the keyboards. Kept, because in the background there may be no list of keyboards.
+    /// The languages of the keyboards. Kept from when Notts was open: in the background the list can lack some.
     private var languages: [String] {
         var seen: Set<String> = []
         let codes = UITextInputMode.activeInputModes.compactMap(\.primaryLanguage).filter { $0 != "emoji" && $0 != "dictation" }
         let new = (codes + Locale.preferredLanguages).filter { seen.insert(Locale(identifier: $0).language.languageCode?.identifier ?? $0).inserted }
-        if !codes.isEmpty { UserDefaults.standard.set(new.prefix(4).joined(separator: ","), forKey: "speechLanguages") }
+        if !codes.isEmpty, UIApplication.shared.applicationState != .background { UserDefaults.standard.set(new.prefix(4).joined(separator: ","), forKey: "speechLanguages") }
         return UserDefaults.standard.string(forKey: "speechLanguages")?.components(separatedBy: ",") ?? new
     }
     private var preparing = false
