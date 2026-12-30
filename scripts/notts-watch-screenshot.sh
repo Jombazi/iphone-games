@@ -31,7 +31,8 @@ shot watch-card -demoCard
 shot watch-blank -demoCard -demoBlank
 shot watch-new -demoNew
 # Still running after dictation was asked for, so it didn't crash.
-xcrun simctl spawn "$watch" launchctl list | grep -q "$wapp" || { echo 'The Watch app stopped'; exit 1; }
+running=$(xcrun simctl spawn "$watch" launchctl list)
+[[ "$running" == *"$wapp"* ]] || { echo 'The Watch app stopped'; exit 1; }
 xcrun simctl terminate "$watch" "$wapp"
 
 ui=$(python3 .github/ci/notts-ui-project.py "$RUNNER_TEMP/notts-pair")
