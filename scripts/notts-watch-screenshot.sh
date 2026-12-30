@@ -2,7 +2,7 @@
 # Watch screens, then the real thing: both apps on a paired iPhone and Watch simulator.
 set -euo pipefail
 shots="$RUNNER_TEMP/notts-watch-shots"; mkdir -p "$shots"
-trap 'cp "$shots"/*.png "${BITRISE_DEPLOY_DIR:-$shots}/" 2>/dev/null || true' EXIT
+trap 'cp "$shots"/*.png "$shots"/*.m4a "${BITRISE_DEPLOY_DIR:-$shots}/" 2>/dev/null || true' EXIT
 pair=$(python3 .github/ci/simulator-pair.py)
 phone=${pair% *}; watch=${pair#* }
 [[ -n "$phone" && -n "$watch" ]] || { echo 'No simulator pair'; exit 1; }
@@ -23,13 +23,19 @@ app=com.jombazi.nottswatchtest; wapp=$app.watchkitapp
 shot() {
   local name=$1; shift
   xcrun simctl terminate "$watch" "$wapp" 2>/dev/null || true
-  xcrun simctl launch "$watch" "$wapp" -demoWatchPins "$@"
+  for try in 1 2 3 4 5; do
+    sleep 1
+    xcrun simctl launch "$watch" "$wapp" -demoWatchPins "$@" && break
+    [[ $try -lt 5 ]] || exit 1
+  done
   sleep 6
   xcrun simctl io "$watch" screenshot "$shots/$name.png"
 }
 shot watch-list
 shot watch-card -demoCard
 shot watch-blank -demoCard -demoBlank
+shot watch-recording -demoNew -demoLevel
+xcrun simctl privacy "$watch" grant microphone "$wapp" || true
 shot watch-new -demoNew
 # Still running after dictation was asked for, so it didn't crash.
 running=$(xcrun simctl spawn "$watch" launchctl list)
@@ -39,6 +45,7 @@ xcrun simctl terminate "$watch" "$wapp"
 # Off by default: on Bitrise's Xcode 27.3 the iPhone simulator's connection service can't list Watch apps,
 # so nothing is delivered to either app. Test the transfer on a real Watch.
 [[ "${ONLY_TESTS:-}" == pair ]] || { echo 'Transfer between iPhone and Watch: NOT tested'; exit 0; }
+bash scripts/notts-speech-test.sh "$shots"
 ui=$(python3 .github/ci/notts-ui-project.py "$RUNNER_TEMP/notts-pair")
 xcodebuild -quiet -project "$ui" -scheme Notts -configuration Debug -destination "platform=iOS Simulator,id=$phone" -derivedDataPath "$RUNNER_TEMP/phone-derived" build
 phone_app="$RUNNER_TEMP/phone-derived/Build/Products/Debug-iphonesimulator/Notts.app"

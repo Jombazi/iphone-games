@@ -15,6 +15,12 @@ def sim(*args, check=True):
 
 
 def data(device, bundle): return Path(sim('get_app_container', device, bundle, 'data'))
+def speak(name):
+    subprocess.run(['cp', f'{shots}/{name}.m4a', data(watch, wapp) / 'tmp/dictate.part'], check=True)
+    (data(watch, wapp) / 'tmp/dictate.part').rename(data(watch, wapp) / 'tmp/dictate.m4a')
+
+
+def count(word): return sum(word in t for t in titles())
 def step(device, bundle, name): (data(device, bundle) / 'tmp').mkdir(exist_ok=True); (data(device, bundle) / 'tmp' / name).touch()
 def shot(device, name): sim('io', device, 'screenshot', f'{shots}/{name}.png', check=False)
 
@@ -56,10 +62,18 @@ def applog(device, last='3m'):
     return sim('spawn', device, 'log', 'show', '--last', last, '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)
 
 
+def start(device, bundle, *args):
+    # The simulator now and then refuses to open an app that has just been closed.
+    for _ in range(10):
+        if subprocess.run(['xcrun', 'simctl', 'launch', device, bundle, *args], capture_output=True, timeout=120).returncode == 0: return
+        time.sleep(3)
+    sys.exit(f'{bundle} did not start')
+
+
 def launch():
-    sim('launch', phone, app, '-nottsUITests', '-nottsSamples', '-pairTest')
+    start(phone, app, '-nottsUITests', '-pairVault', '-nottsSamples', '-pairTest', '-speechLanguages', 'en-US,ar-SA')
     time.sleep(5)
-    sim('launch', watch, wapp, '-pairTest')
+    start(watch, wapp, '-pairTest')
 
 
 # After installing, the iPhone simulator's connection service often can't list the Watch apps and then
@@ -78,8 +92,10 @@ for attempt in range(1, 5):
         time.sleep(20)
 print(sim('list', 'pairs'), flush=True)
 expect('The Watch gets all notes', lambda: len([t for t in titles() if t.startswith('Note ')]) == 150 and 'Heating' in ' '.join(titles()), 120)
-step(watch, wapp, 'dictate')
-expect('A note made on the Watch is saved on the iPhone and stays on the Watch', lambda: titles().count('Buy bread') == 1 and not waiting(), 30)
+speak('english')
+expect('English speech is a note on the iPhone and back on the Watch as text', lambda: count('bread') == 1 and not waiting(), 90)
+speak('arabic')
+expect('Arabic speech is a note on the iPhone and back on the Watch as text', lambda: count('الحليب') == 1 and not waiting(), 90)
 step(phone, app, 'pin')
 expect('A pin reaches the open Watch app', lambda: pinned() and 'Heating' in pinned()[0], 30)
 step(phone, app, 'later')
@@ -90,12 +106,14 @@ time.sleep(3)
 step(phone, app, 'closed')
 time.sleep(12)
 print('While the Watch app was closed: pins on the Watch', pinned(), flush=True)
-sim('launch', watch, wapp, '-pairTest')
+start(watch, wapp, '-pairTest')
 expect('Changes made while it was closed arrive when it opens', lambda: 'While closed' in titles() and pinned() == [], 45)
-assert titles().count('Buy bread') == 1 and len(titles()) == len(set(titles())), 'A note is there twice'
+assert count('bread') == 1 and count('الحليب') == 1 and len(titles()) == len(set(titles())), 'A note is there twice'
 sim('terminate', phone, app)
 time.sleep(3)
-step(watch, wapp, 'dictate')
-expect('With Notts closed on the iPhone, a new note is kept on the Watch', lambda: 'Buy bread' in waiting() or titles().count('Buy bread') == 2, 30)
+speak('english')
+expect('With Notts closed on the iPhone, a new note is kept on the Watch', lambda: waiting() or count('bread') == 2, 30)
+start(phone, app, '-nottsUITests', '-pairVault', '-speechLanguages', 'en-US,ar-SA')
+expect('It becomes text once Notts runs on the iPhone', lambda: count('bread') == 2 and not waiting(), 120)
 print(sim('spawn', phone, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])
 print('Pair test passed', flush=True)

@@ -4,10 +4,12 @@
   "version": "4.8",
   "watch_test": true,
   "url_schemes": ["nottswatchtest"],
-  "widget_min_ios": "18.0",
-  "min_ios": "18.0",
+  "widget_min_ios": "26.0",
+  "min_ios": "26.0",
   "app_intents": true,
   "app_group": true,
   "interface_style": "Dark",
+  "microphone_usage": "Record the notes you speak on your Apple Watch.",
+  "speech_usage": "Turn the notes you speak on your Apple Watch into text.",
   "camera_usage": "Take pictures and scan documents to attach to your notes."
 }

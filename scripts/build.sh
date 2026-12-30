@@ -26,13 +26,13 @@ app_intents=false
 python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("app_intents") is not True)' "$app_dir/app.json" && app_intents=true
 watch_test=false
 if python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("watch_test") is not True)' "$app_dir/app.json"; then
-  [[ "$slug" == notts && "$mode" == unsigned && "${BUILD_NUMBER:-}" == 14 ]] || { echo 'Watch test requires unsigned Notts build 14.'; exit 1; }
+  [[ "$slug" == notts && "$mode" == unsigned && "${BUILD_NUMBER:-}" == 15 ]] || { echo 'Watch test requires unsigned Notts build 15.'; exit 1; }
   watch_test=true
 fi
 sources=("$app_dir/App.swift")
 test_flag=''
 if [[ "$watch_test" == true ]]; then
-  sources+=("$app_dir/WatchPins.swift" "$app_dir/WatchPhone.swift")
+  sources+=("$app_dir/WatchPins.swift" "$app_dir/WatchPhone.swift" "$app_dir/WatchSpeech.swift")
   test_flag=-DNOTTS_WATCH_TEST
 fi
 [[ -f "$app_dir/Shared.swift" ]] && sources+=("$app_dir/Shared.swift")
@@ -158,6 +158,9 @@ if app_config.get('interface_style'):
     info['UIUserInterfaceStyle'] = app_config['interface_style']  # also colours the launch screen
 if app_config.get('camera_usage'):
     info['NSCameraUsageDescription'] = app_config['camera_usage']
+for name, key in (('microphone_usage', 'NSMicrophoneUsageDescription'), ('speech_usage', 'NSSpeechRecognitionUsageDescription')):
+    if app_config.get(name):
+        info[key] = app_config[name]
 if icon_plist:
     with open(icon_plist, 'rb') as file:
         icon_info = plistlib.load(file)['CFBundleIcons']

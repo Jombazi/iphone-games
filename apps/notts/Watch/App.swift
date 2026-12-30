@@ -12,7 +12,9 @@ import WidgetKit
     @Published private(set) var error: String?
     private static let libraryFile = URL.applicationSupportDirectory.appendingPathComponent(WatchLibrary.filename)
     private static let waitingFile = URL.applicationSupportDirectory.appendingPathComponent("WatchWaiting.json")
-    private var opening = false
+    /// Recordings that are completely on the iPhone, which may still be turning them into text.
+    private var delivered: Set<UUID> = []
+    private var sending = false
     var notes: [WatchPin] { library.list(pins: pins, waiting: waiting) }
     private var snapshot = WatchPins()
     private var tasks: [WKRefreshBackgroundTask] = []
@@ -100,34 +102,8 @@ import WidgetKit
         }
     }
 
-    /// Opens dictation. Right after a launch there is nothing yet that could show it.
-    func dictate(_ done: @escaping @MainActor (UUID) -> Void) {
-        guard !opening else { return }
-        opening = true
-        Task {
-            defer { opening = false }
-            for _ in 0..<50 {
-                if let screen = WKApplication.shared().visibleInterfaceController {
-                    // No suggestions at all goes straight to the microphone; an empty list would not.
-                    screen.presentTextInputController(withSuggestions: nil, allowedInputMode: .plain, completion: Self.heard { [weak self] text in
-                        guard let self, let note = WatchPin(dictated: text) else { return }
-                        self.add(note)
-                        done(note.id)
-                    })
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            error = "Dictation didn’t open."
-        }
-    }
-    /// WatchKit may answer on any thread, so this closure can't belong to the main actor.
-    nonisolated private static func heard(_ deliver: @escaping @MainActor (String) -> Void) -> ([Any]?) -> Void {
-        { results in
-            let text = results?.first as? String ?? ""
-            Task { @MainActor in deliver(text) }
-        }
-    }
+    /// A recording is a note from the start; the text follows from the iPhone.
+    func add(recording id: UUID, at date: Date) { add(WatchPin(id: id, title: "Voice note", text: "", date: date, audio: true)) }
 
     /// Saved here first, then sent. It waits for the iPhone if that is out of reach.
     private func add(_ note: WatchPin) {
@@ -143,9 +119,48 @@ import WidgetKit
         let session = WCSession.default
         guard session.activationState == .activated else { return }
         let queued = Set(session.outstandingUserInfoTransfers.compactMap { WatchPin(message: $0.userInfo)?.id })
-        for note in waiting where !queued.contains(note.id) {
+        for note in waiting where note.audio != true && !queued.contains(note.id) {
             do { session.transferUserInfo(try note.message()) } catch { self.error = error.localizedDescription }
         }
+        sendRecordings()
+    }
+
+    /// Queued as a file, which arrives even when Notts is closed here, and sent right away when the iPhone is in reach.
+    private func sendRecordings() {
+        let session = WCSession.default
+        let queued = Set(session.outstandingFileTransfers.compactMap { $0.file.metadata?["id"] as? String })
+        for note in unsent where !queued.contains(note.id.uuidString) {
+            session.transferFile(Recorder.file(note.id), metadata: ["id": note.id.uuidString, "date": note.date ?? .now])
+        }
+        guard !sending, session.isReachable else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            while let note = unsent.first {
+                do {
+                    let pieces = WatchRecordings.pieces(try Data(contentsOf: Recorder.file(note.id)))
+                    var whole = false
+                    for (index, piece) in pieces.enumerated() where !whole {
+                        whole = try await Self.send(piece, index: index, of: pieces.count, id: note.id, date: note.date ?? .now)
+                    }
+                    guard whole else { return }
+                    delivered.insert(note.id)
+                    for old in session.outstandingFileTransfers where old.file.metadata?["id"] as? String == note.id.uuidString { old.cancel() }
+                } catch { return } // The queued file still arrives.
+            }
+        }
+    }
+    private var unsent: [WatchPin] { waiting.filter { $0.audio == true && !delivered.contains($0.id) && FileManager.default.fileExists(atPath: Recorder.file($0.id).path) } }
+    /// True when the iPhone has all of it.
+    nonisolated private static func send(_ piece: Data, index: Int, of count: Int, id: UUID, date: Date) async throws -> Bool {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Bool, Error>) in
+            WCSession.default.sendMessage(["notts-recording": piece, "index": index, "count": count, "id": id.uuidString, "date": date],
+                                          replyHandler: { done.resume(returning: $0["whole"] as? Bool == true) }, errorHandler: { done.resume(throwing: $0) })
+        }
+    }
+    nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        guard error == nil, let id = (fileTransfer.file.metadata?["id"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+        Task { @MainActor [weak self] in self?.delivered.insert(id) }
     }
 
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
@@ -176,7 +191,7 @@ import WidgetKit
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        Task { @MainActor [weak self] in self?.refresh() }
+        Task { @MainActor [weak self] in self?.sendWaiting(); self?.refresh() }
     }
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         Task { @MainActor [weak self] in self?.refresh() }
@@ -210,7 +225,12 @@ import WidgetKit
         try WatchFile.save(next, to: Self.libraryFile)
         library = next
         let left = next.waiting(waiting)
-        if left != waiting { try WatchFile.save(left, to: Self.waitingFile); waiting = left }
+        if left != waiting {
+            try WatchFile.save(left, to: Self.waitingFile)
+            let kept = Set(left.map(\.id))
+            for note in waiting where note.audio == true && !kept.contains(note.id) { try? FileManager.default.removeItem(at: Recorder.file(note.id)) }
+            waiting = left
+        }
         error = nil
     }
 
@@ -228,10 +248,14 @@ import WidgetKit
     private func followTest() {
         guard ProcessInfo.processInfo.arguments.contains("-pairTest") else { return }
         Task {
-            let step = FileManager.default.temporaryDirectory.appendingPathComponent("dictate")
-            while !FileManager.default.fileExists(atPath: step.path) { try? await Task.sleep(for: .milliseconds(300)) }
-            try? FileManager.default.removeItem(at: step)
-            if let note = WatchPin(dictated: "Buy bread") { add(note) }
+            while true {
+                try? await Task.sleep(for: .milliseconds(300))
+                let step = FileManager.default.temporaryDirectory.appendingPathComponent("dictate.m4a"), id = UUID()
+                guard FileManager.default.fileExists(atPath: step.path) else { continue }
+                try? FileManager.default.createDirectory(at: Recorder.file(id).deletingLastPathComponent(), withIntermediateDirectories: true)
+                do { try FileManager.default.moveItem(at: step, to: Recorder.file(id)); add(recording: id, at: .now) }
+                catch { self.error = error.localizedDescription }
+            }
         }
     }
     #endif
@@ -239,6 +263,7 @@ import WidgetKit
 
 @main struct NottsWatch: App {
     @WKApplicationDelegateAdaptor private var receiver: WatchReceiver
+    @StateObject private var recorder = Recorder()
     @State private var path: [UUID] = []
     private let arguments = ProcessInfo.processInfo.arguments
 
@@ -247,7 +272,9 @@ import WidgetKit
             if arguments.contains("-demoCard") {
                 PinCard(note: arguments.contains("-demoBlank") ? nil : receiver.pins.first).frame(height: 72).border(.gray)
             } else {
-                screens.task { if arguments.contains("-demoNew") { new() } }
+                ZStack { if recorder.phase == .off { screens } else { RecordScreen(recorder: recorder) } }
+                    .onOpenURL { open($0) }
+                    .task { if arguments.contains("-demoNew") { new() } }
             }
         }
     }
@@ -261,6 +288,10 @@ import WidgetKit
                     NavigationLink(value: note.id) {
                         HStack {
                             Text(note.title).font(.headline).lineLimit(2)
+                            if note.audio == true {
+                                Spacer(minLength: 4)
+                                Image(systemName: "waveform").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Recording")
+                            }
                             if pinned.contains(note.id) {
                                 Spacer(minLength: 4)
                                 Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Pinned")
@@ -276,19 +307,23 @@ import WidgetKit
                 else { Label("No note", systemImage: "note.text").foregroundStyle(.secondary) }
             }
         }
-        .onOpenURL { url in
-            switch WatchRoute(url: url) {
-            case .list: path = []
-            case .new: new()
-            case .note(let id): path = receiver.notes.contains(where: { $0.id == id }) ? [id] : []
-            case nil: break
-            }
+    }
+
+    private func open(_ url: URL) {
+        switch WatchRoute(url: url) {
+        case .list: path = []
+        case .new: new()
+        case .note(let id): path = receiver.notes.contains(where: { $0.id == id }) ? [id] : []
+        case nil: break
         }
     }
 
     private func new() {
         path = []
-        receiver.dictate { path = [$0] }
+        recorder.start { id, date in
+            receiver.add(recording: id, at: date)
+            path = [id]
+        }
     }
 }
 
@@ -299,6 +334,7 @@ private struct NoteScreen: View {
             // Lazy, because one note can have thousands of lines.
             LazyVStack(alignment: .leading, spacing: 4) {
                 Text(note.title).font(.headline).accessibilityAddTraits(.isHeader)
+                if note.audio == true { Label("Waiting for iPhone", systemImage: "iphone").foregroundStyle(.secondary) }
                 ForEach(Array(note.bodyLines.enumerated()), id: \.offset) { _, line in WatchPin.line(line.isEmpty ? " " : line).font(.body) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

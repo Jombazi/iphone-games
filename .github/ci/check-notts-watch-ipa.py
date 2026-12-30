@@ -35,7 +35,7 @@ with ZipFile(sys.argv[1]) as ipa:
     ):
         require(props['CFBundleIdentifier'] == identifier, f'Wrong bundle ID: {bundle}')
         require(props['CFBundleSupportedPlatforms'] == [platform], f'Wrong device platform: {bundle}')
-        require(props['CFBundleVersion'] == '14' and props['CFBundleShortVersionString'] == '4.8', f'Wrong test version: {bundle}')
+        require(props['CFBundleVersion'] == '15' and props['CFBundleShortVersionString'] == '4.8', f'Wrong test version: {bundle}')
         binary = ipa.read(f'{bundle}/{props["CFBundleExecutable"]}')
         require(struct.unpack_from('>I', binary)[0] in (0xcafebabe, 0xcafebabf, 0xcffaedfe, 0xcefaedfe), f'Invalid device executable: {bundle}')
     # Series 4 to 8 run arm64_32 (cputype 0x0200000c); without that slice the app can't install there.
@@ -48,6 +48,7 @@ with ZipFile(sys.argv[1]) as ipa:
         require(0x0200000c in kinds, f'No arm64_32 slice: {bundle} {[hex(k) for k in kinds]}')
         require('MinimumOSVersion' in props and props.get('UIDeviceFamily') == [4], f'Incomplete Watch plist: {bundle}')
     require(not any(p.endswith('.dylib') for p in files), 'Unexpected dylib in the package')
+    require(watch_info.get('NSMicrophoneUsageDescription') and watch_info.get('UIBackgroundModes') == ['audio'], 'The Watch app may not record')
     require(watch_info.get('WKCompanionAppBundleIdentifier') == bid, 'Incorrect Watch companion link')
     require(widget_info.get('NSExtension', {}).get('NSExtensionPointIdentifier') == 'com.apple.widgetkit-extension', 'Missing WidgetKit registration')
     for props, expected in ((phone_info, 'nottswatchtest'), (watch_info, 'nottswatch')):
@@ -57,4 +58,4 @@ with ZipFile(sys.argv[1]) as ipa:
             'Existing iPhone extensions are missing')
     require(f'{phone}/Assets.car' in files and f'{watch}/Assets.car' in files, 'Missing app icon assets')
     require(not any(p.endswith(('/embedded.mobileprovision', '/embedded.provisionprofile')) for p in files), 'Unexpected device provisioning in public IPA')
-    print('Verified Notts Watch test 4.8 (14): iPhone app, Watch companion, WidgetKit extension, icons and matching bundle IDs')
+    print('Verified Notts Watch test 4.8 (15): iPhone app, Watch companion, WidgetKit extension, icons and matching bundle IDs')

@@ -29,11 +29,11 @@ plist = out/'Info.plist'
 plist.write_bytes(plistlib.dumps({
     'CFBundleIdentifier':'$(PRODUCT_BUNDLE_IDENTIFIER)', 'CFBundleExecutable':'$(EXECUTABLE_NAME)',
     'CFBundleName':'$(PRODUCT_NAME)', 'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':'1.0',
-    'CFBundleVersion':'1', 'UILaunchScreen':{}, 'NSSupportsLiveActivities':True, 'CFBundleURLTypes':[{'CFBundleURLName':manifest['bundle_id'], 'CFBundleURLSchemes':manifest['url_schemes']}], 'UIUserInterfaceStyle':manifest['interface_style'], 'NSCameraUsageDescription':manifest['camera_usage']
+    'CFBundleVersion':'1', 'UILaunchScreen':{}, 'NSSupportsLiveActivities':True, 'CFBundleURLTypes':[{'CFBundleURLName':manifest['bundle_id'], 'CFBundleURLSchemes':manifest['url_schemes']}], 'UIUserInterfaceStyle':manifest['interface_style'], 'NSCameraUsageDescription':manifest['camera_usage'], 'NSMicrophoneUsageDescription':manifest['microphone_usage'], 'NSSpeechRecognitionUsageDescription':manifest['speech_usage']
 }))
 names = ['App','Shared','Vault','Live','NoteNaming','Markdown','RichText','Editor','Panels','Theme','EditorStyle','Settings','Attachment']
 if manifest.get('watch_test'):
-    names[:0] = ['WatchPins', 'WatchPhone']
+    names[:0] = ['WatchPins', 'WatchPhone', 'WatchSpeech']
 app_refs = [file(root/'apps/notts'/f'{name}.swift') for name in names]
 app_refs.insert(0, file(root/'.github/ci/TestServer.swift'))
 test_ref = file(root/'.github/ci/NottsUITests.swift')
