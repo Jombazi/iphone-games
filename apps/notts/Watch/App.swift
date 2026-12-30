@@ -257,7 +257,9 @@ import WidgetKit
     #if targetEnvironment(simulator)
     /// The pair test puts a file here in place of speaking.
     private func followTest() {
-        guard ProcessInfo.processInfo.arguments.contains("-pairTest") else { return }
+        // The iPhone can start this app too, and then there are no arguments.
+        if ProcessInfo.processInfo.arguments.contains("-pairTest") { UserDefaults.standard.set(true, forKey: "pairTest") }
+        guard UserDefaults.standard.bool(forKey: "pairTest") else { return }
         Task {
             while true {
                 try? await Task.sleep(for: .milliseconds(300))

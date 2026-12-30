@@ -23,6 +23,7 @@ def speak(name):
 
 
 def count(word): return sum(word in t for t in titles())
+def taken(): return not (data(watch, wapp) / 'tmp/dictate.m4a').exists()
 def step(device, bundle, name): (data(device, bundle) / 'tmp').mkdir(exist_ok=True); (data(device, bundle) / 'tmp' / name).touch()
 def shot(device, name): sim('io', device, 'screenshot', f'{shots}/{name}.png', check=False)
 
@@ -132,13 +133,14 @@ sim('terminate', watch, wapp)
 time.sleep(3)
 step(phone, app, 'closed')
 time.sleep(12)
-print('While the Watch app was closed: pins on the Watch', pinned(), flush=True)
+expect('Taking a pin off reaches the Watch while its app is closed', lambda: pinned() == [], 60)
 start(watch, wapp, '-pairTest')
 expect('Changes made while it was closed arrive when it opens', lambda: 'While closed' in titles() and pinned() == [], 180)
 assert count('bread') == 1 and count('الحليب') == 1 and len(titles()) == len(set(titles())), 'A note is there twice'
 sim('terminate', phone, app)
 time.sleep(3)
 speak('english')
+expect('The Watch takes a recording while Notts is closed on the iPhone', taken, 30)
 expect('With Notts closed on the iPhone, the Watch starts it and gets the text back', lambda: count('bread') == 2 and not waiting(), 240)
 assert len(titles()) > 150, 'The Watch lost notes'
 shows('bread', 'pair-woken')
