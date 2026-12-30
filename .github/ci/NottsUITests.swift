@@ -70,33 +70,48 @@ final class NottsUITests: XCTestCase {
         tapBelowText(editor)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
     }
+    /// Leaves the app for the Home Screen and comes back.
+    @MainActor private func reopen(_ app: XCUIApplication) {
+        XCUIDevice.shared.press(.home)
+        sleep(1) // Let the app receive the real background transition before reopening it.
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+    }
+    /// Before "New note after" has passed, the list is still there and has no keyboard.
     @MainActor func testNotesListDoesNotShowEditorKeyboardAfterResume() {
-        let (app, editor) = launch(["-nottsImmediateIdle"], typing: "Keyboard check")
+        let (app, editor) = launch(typing: "Keyboard check")
         let notes = app.navigationBars["Notes"], keyboard = app.keyboards.firstMatch
         app.buttons["library.open"].tap()
         XCTAssertTrue(notes.waitForExistence(timeout: 5))
         XCTAssertTrue(row(app, "Keyboard check").waitForExistence(timeout: 5))
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
-
-        func resume() {
-            XCUIDevice.shared.press(.home)
-            sleep(1) // Let the app receive the real background transition before reopening it.
-            app.activate()
-            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
-        }
-
-        resume()
-        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        reopen(app)
         XCTAssertFalse(keyboard.waitForExistence(timeout: 2))
+        XCTAssertTrue(notes.exists)
         shot("notes-resumed-without-keyboard")
         row(app, "Keyboard check").tap()
         XCTAssertTrue(notes.waitForNonExistence(timeout: 5))
         XCTAssertEqual(editor.value as? String, "Keyboard check")
         XCTAssertFalse(keyboard.waitForExistence(timeout: 2))
-
-        // The idle setting really is enabled and still applies in the visible editor.
-        resume()
+    }
+    /// Once "New note after" has passed, the app opens on a new note, also when it was left in the list.
+    @MainActor func testReopeningFromTheNotesListStartsANewNote() {
+        let (app, editor) = launch(["-nottsImmediateIdle"], typing: "Idle check")
+        let notes = app.navigationBars["Notes"], keyboard = app.keyboards.firstMatch
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Idle check").waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        reopen(app)
+        XCTAssertTrue(notes.waitForNonExistence(timeout: 5))
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String ?? "", "")
+        shot("notes-reopened-on-a-new-note")
+        editor.typeText("Second")
+        XCTAssertEqual(editor.value as? String, "Second")
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Idle check").waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Second").waitForExistence(timeout: 5))
     }
     @MainActor func testNotesListRenameKeepsItsOwnKeyboard() {
         let (app, _) = launch(typing: "Rename check")

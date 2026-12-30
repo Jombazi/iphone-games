@@ -737,7 +737,10 @@ struct EditorScreen: View {
         inactiveAt = nil
         live.reload()
     }
-    private func startNote() { model.newNote(); focused = prefs.newNoteKeyboard && !libraryVisible }
+    private func startNote() {
+        model.newNote()
+        if showLibrary { closeLibrary(typing: prefs.newNoteKeyboard) } else { focused = prefs.newNoteKeyboard && !libraryVisible }
+    }
     private func open(_ url: URL) async {
         do {
             await model.flush()
