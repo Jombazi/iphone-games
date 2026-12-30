@@ -4,12 +4,14 @@ import OSLog
 
 /// Fetches the pinned note, and tells the server where Apple reaches this complication.
 private enum PinServer {
-    private static let log = Logger(subsystem: "com.jombazi.nottswatchtest", category: "Complication")
+    private static let log = Logger(subsystem: "com.jombazi.nottsapp", category: "Complication")
     private static let tokenKey = "pushToken"
     private static let file = WatchPinStore.file?.deletingLastPathComponent().appendingPathComponent(WatchFace.filename)
     private struct Ask: Encodable {
         let token: String?
         let environment: String
+        /// The Watch app this complication belongs to: Apple needs its ID for every push.
+        let app: String?
     }
 
     static func load() -> WatchFace? {
@@ -23,7 +25,8 @@ private enum PinServer {
     static func refresh() async {
         guard let push = WatchPush.shared, let file else { return }
         do {
-            let ask = Ask(token: UserDefaults.standard.string(forKey: tokenKey), environment: "production")
+            let ask = Ask(token: UserDefaults.standard.string(forKey: tokenKey), environment: "production",
+                          app: Bundle.main.bundleIdentifier.map { String($0.dropLast(".widget".count)) })
             let answer = try await push.put("widget", try JSONEncoder().encode(ask))
             try WatchFile.save(try JSONDecoder().decode(WatchFace.self, from: answer), to: file)
         } catch { log.error("Could not fetch the pin: \(error.localizedDescription, privacy: .private)") }

@@ -47,14 +47,14 @@ def expect(what, test, seconds):
     for device in (phone, watch):
         print('--- app log', device, flush=True)
         print(sim('spawn', device, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate',
-                  'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])
+                  'subsystem == "com.jombazi.nottsapp"', check=False)[-3000:])
         print(sim('spawn', device, 'log', 'show', '--last', '3m', '--style', 'compact', '--predicate',
                   'subsystem == "com.apple.wcd"', check=False)[-3000:])
     sys.exit(1)
 
 
 def applog(device, last='3m'):
-    return sim('spawn', device, 'log', 'show', '--last', last, '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)
+    return sim('spawn', device, 'log', 'show', '--last', last, '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottsapp"', check=False)
 
 
 def start(device, bundle, *args):
@@ -145,5 +145,5 @@ for made in (2, 3, 4):
     expect(f'With Notts closed on the iPhone, the Watch starts it and new note {made - 1} is saved', lambda: titles().count('Buy bread') == made and not waiting(), 240)
 assert len(titles()) > 150, 'The Watch lost notes'
 shows('Buy bread', 'pair-woken')
-print(sim('spawn', phone, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])
+print(sim('spawn', phone, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottsapp"', check=False)[-3000:])
 print('Pair test passed', flush=True)

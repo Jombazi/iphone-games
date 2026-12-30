@@ -35,11 +35,7 @@ enum SharedGroup {
 
 /// A note is free text. Lines starting with `- [ ]` or `- [x]` are checklist items.
 enum Pin {
-    #if NOTTS_WATCH_TEST
-    static let scheme = "nottswatchtest"
-    #else
     static let scheme = "notts"
-    #endif
     static let maxText = 1000   // keeps the Live Activity data under Apple's 4 KB limit
     static let open = "- [ ] ", done = "- [x] "
 

@@ -1,9 +1,11 @@
 {
-  "bundle_id": "com.jombazi.nottswatchtest",
-  "title": "NottsWatch",
-  "version": "4.8",
-  "watch_test": true,
-  "url_schemes": ["nottswatchtest"],
+  "bundle_id": "com.jombazi.nottsapp",
+  "title": "Notts",
+  "version": "4.9",
+  "watch": true,
+  "url_schemes": [
+    "notts"
+  ],
   "widget_min_ios": "18.0",
   "min_ios": "18.0",
   "app_intents": true,

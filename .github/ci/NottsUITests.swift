@@ -799,7 +799,7 @@ final class NottsUITests: XCTestCase {
             UIColor.systemTeal.setFill(); context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
         }
         func open(_ action: String, _ text: String) {
-            var link = URLComponents(); link.scheme = "nottswatchtest"; link.host = action
+            var link = URLComponents(); link.scheme = "notts"; link.host = action
             link.queryItems = [URLQueryItem(name: "text", value: text), URLQueryItem(name: "img", value: picture.base64EncodedString())]
             app.open(link.url!)
             let shown = expectation(for: NSPredicate(format: "value CONTAINS %@", text), evaluatedWith: editor)

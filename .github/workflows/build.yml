@@ -26,12 +26,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-${{ inputs.app }}${{ github.ref_name == 'notts-watch-test' && '-watch-test' || '' }}${{ inputs.only && '-quick' || '' }}
+  group: build-${{ inputs.app }}${{ inputs.only && '-quick' || '' }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' || (contains(fromJSON('["refs/heads/notts-validation", "refs/heads/notts-watch-test"]'), github.ref) && inputs.app == 'notts' && inputs.validate_only)
+    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/notts-validation' && inputs.app == 'notts' && inputs.validate_only)
     runs-on: macos-15
     timeout-minutes: 50
     env:
@@ -45,9 +45,6 @@ jobs:
           persist-credentials: false
       - run: |
           [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Build must be a whole number.'; exit 1; }
-          if [[ "$GITHUB_REF" == refs/heads/notts-watch-test ]]; then
-            [[ "$APP_SLUG" == notts && "$VALIDATE_ONLY" == true && "$BUILD_NUMBER" == 12 ]] || { echo 'Watch test requires Notts validation build 12.'; exit 1; }
-          fi
           if [[ -n "$ONLY_TESTS" ]]; then
             [[ "$APP_SLUG" == notts && "$VALIDATE_ONLY" == true ]] || { echo 'A quick check is only for testing Notts.'; exit 1; }
             [[ "$ONLY_TESTS" =~ ^test[A-Za-z0-9]+(\ test[A-Za-z0-9]+)*$ ]] || { echo 'Give test names separated by single spaces.'; exit 1; }
@@ -66,19 +63,12 @@ jobs:
             "$RUNNER_TEMP/notts-richtext-tests"
             xcrun swiftc -O -parse-as-library "$d/Shared.swift" "$d/PinTests.swift" -o "$RUNNER_TEMP/notts-pin-tests"
             "$RUNNER_TEMP/notts-pin-tests"
-            if [[ "$GITHUB_REF" == refs/heads/notts-watch-test ]]; then
-              xcrun swiftc -O -parse-as-library "$d/WatchPins.swift" "$d/WatchPinTests.swift" -o "$RUNNER_TEMP/notts-watch-pin-tests"
-              "$RUNNER_TEMP/notts-watch-pin-tests"
-            fi
           elif compgen -G "$d/*Tests.swift" >/dev/null; then
             src=("$d/App.swift"); [[ -f "$d/Shared.swift" ]] && src+=("$d/Shared.swift")
             xcrun swiftc -O -parse-as-library "${src[@]}" "$d"/*Tests.swift -o "$RUNNER_TEMP/tests"
             "$RUNNER_TEMP/tests"
           fi
           bash scripts/build.sh unsigned "$APP_SLUG"
-          if [[ "$GITHUB_REF" == refs/heads/notts-watch-test ]]; then
-            python3 .github/ci/check-notts-watch-ipa.py dist/notts-v4.8.ipa
-          fi
       - name: Exercise Notts in the iPhone simulator
         if: ${{ inputs.app == 'notts' && inputs.validate_only }}
         run: |
@@ -94,9 +84,6 @@ jobs:
           xcodebuild test -quiet -project "$project" -scheme Notts -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/notts.xcresult" "${only[@]}" || status=$?
           kill -INT "$video"; wait "$video" || true
           exit "$status"
-      - name: Exercise Notts Watch simulator
-        if: ${{ github.ref == 'refs/heads/notts-watch-test' && inputs.validate_only && !inputs.only }}
-        run: bash scripts/notts-watch-screenshot.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ !cancelled() && inputs.app == 'notts' && inputs.validate_only }}
         with:
@@ -105,9 +92,8 @@ jobs:
             dist/*.ipa
             ${{ runner.temp }}/notts.xcresult
             /tmp/notts-shots
-            ${{ runner.temp }}/notts-watch-shots
       - name: Publish the unsigned app
-        if: ${{ github.ref == 'refs/heads/main' && !inputs.validate_only }}
+        if: ${{ !inputs.validate_only }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$APP_SLUG-$BUILD_NUMBER" dist/*.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$APP_SLUG $BUILD_NUMBER" --notes 'Unsigned app. Sign it before installing.'
