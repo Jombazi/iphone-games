@@ -87,6 +87,8 @@ def shows(word, name):
 
 
 def launch():
+    # A second attempt starts with an empty vault again.
+    subprocess.run(['rm', '-rf', data(phone, app) / 'tmp/PairVault'], check=True)
     start(phone, app, '-nottsUITests', '-pairVault', '-nottsSamples', '-pairTest')
     time.sleep(5)
     start(watch, wapp, '-pairTest')
