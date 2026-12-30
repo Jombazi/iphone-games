@@ -16,7 +16,7 @@ import WidgetKit
     var notes: [WatchPin] { library.list(pins: pins, waiting: waiting) }
     private var snapshot = WatchPins()
     private var tasks: [WKRefreshBackgroundTask] = []
-    private var asking = false, askAgain = false
+    private var asking: Date?, askAgain = false
     private var pending: NSKeyValueObservation?
     private var activation: NSKeyValueObservation?
 
@@ -58,7 +58,7 @@ import WidgetKit
         Task {
             while true {
                 try? await Task.sleep(for: .seconds(waiting.isEmpty ? 15 : 3))
-                if WKApplication.shared().applicationState != .background { sendWaiting(); refresh() }
+                if WKApplication.shared().applicationState != .background { refresh() }
             }
         }
     }
@@ -72,10 +72,12 @@ import WidgetKit
 
     /// Asks the iPhone for whatever is missing here. This starts Notts on the iPhone if needed.
     private func refresh() {
-        guard !asking else { askAgain = true; return }
-        asking = true
+        // An answer can stay away for minutes when the iPhone was just starting Notts. A new question gets one sooner.
+        if let asking, asking.timeIntervalSinceNow > -20 { askAgain = true; return }
+        var mine = Date()
+        asking = mine
         Task {
-            defer { asking = false }
+            defer { if asking == mine { asking = nil } }
             var empty = 0
             repeat {
                 askAgain = false
@@ -85,7 +87,10 @@ import WidgetKit
                     guard session.activationState == .activated, session.isReachable else { return }
                     do {
                         let ask = try JSONEncoder().encode(WatchAsk(library: library, pins: snapshot.updated, waiting: waiting))
-                        guard let answer = try await Self.answer(to: ask) else {
+                        let reply = try await Self.answer(to: ask)
+                        guard asking == mine else { return }
+                        mine = Date(); asking = mine
+                        guard let answer = reply else {
                             // Notts on the iPhone is still starting.
                             empty += 1
                             guard empty < 5 else { return }

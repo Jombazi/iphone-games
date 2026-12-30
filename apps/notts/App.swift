@@ -21,7 +21,7 @@ import Security
 }
 
 /// Asks iOS to keep the app running for a moment after it is closed.
-@MainActor private final class BackgroundTime {
+@MainActor final class BackgroundTime {
     private var id = UIBackgroundTaskIdentifier.invalid
     init() { id = UIApplication.shared.beginBackgroundTask(withName: "Sync") { self.end() } }
     func end() {

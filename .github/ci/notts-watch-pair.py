@@ -127,10 +127,11 @@ expect('Taking a pin off reaches the Watch while its app is closed', lambda: pin
 start(watch, wapp, '-pairTest')
 expect('Changes made while it was closed arrive when it opens', lambda: 'While closed' in titles() and pinned() == [], 180)
 assert titles().count('Buy bread') == 1 and len(titles()) == len(set(titles())), 'A note is there twice'
-sim('terminate', phone, app)
-time.sleep(3)
-step(watch, wapp, 'dictate')
-expect('With Notts closed on the iPhone, the Watch starts it and the new note is saved', lambda: titles().count('Buy bread') == 2 and not waiting(), 240)
+for made in (2, 3, 4):
+    sim('terminate', phone, app)
+    time.sleep(3)
+    step(watch, wapp, 'dictate')
+    expect(f'With Notts closed on the iPhone, the Watch starts it and new note {made - 1} is saved', lambda: titles().count('Buy bread') == made and not waiting(), 240)
 assert len(titles()) > 150, 'The Watch lost notes'
 shows('Buy bread', 'pair-woken')
 print(sim('spawn', phone, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])

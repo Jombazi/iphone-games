@@ -90,7 +90,11 @@ import OSLog
         let reply = Reply(send: replyHandler)
         guard let data = message["notts-ask"] as? Data, let ask = try? JSONDecoder().decode(WatchAsk.self, from: data) else { return reply.send([:]) }
         for note in ask.waiting { Self.keep(note) }
+        Self.log.notice("The Watch asks, with \(ask.waiting.count, privacy: .public) new")
         Task { @MainActor in
+            // Started by the Watch, Notts could be put to sleep before it has answered.
+            let time = BackgroundTime()
+            defer { time.end() }
             self.asked = true
             await Self.prepare()
             // Without a loaded vault there is nothing to say about which notes exist.
