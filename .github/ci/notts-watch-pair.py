@@ -15,6 +15,7 @@ def sim(*args, check=True):
 
 
 def data(device, bundle): return Path(sim('get_app_container', device, bundle, 'data'))
+# Files in the app's own folder, where the Watch keeps what its microphone records.
 def speak(name):
     subprocess.run(['cp', f'{shots}/{name}.m4a', data(watch, wapp) / 'tmp/dictate.part'], check=True)
     (data(watch, wapp) / 'tmp/dictate.part').rename(data(watch, wapp) / 'tmp/dictate.m4a')

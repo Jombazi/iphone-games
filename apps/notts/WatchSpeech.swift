@@ -28,6 +28,9 @@ enum NottsSpeech {
 
     /// Tries each language and keeps the one it is surest of. Nil when there are no words.
     static func text(of url: URL, languages: [String]) async throws -> String? {
+        #if targetEnvironment(simulator)
+        if let box = ProcessInfo.processInfo.environment["NOTTS_SPEECH_BOX"] { return try await ask(URL(fileURLWithPath: box), url, languages) }
+        #endif
         let locales = await locales(languages)
         guard !locales.isEmpty else { throw Missing() }
         var best: (text: String, score: Double)?, failure: Error?
@@ -43,6 +46,23 @@ enum NottsSpeech {
         return best?.text
     }
 
+    #if targetEnvironment(simulator)
+    /// The simulator has no speech models. The pair test runs this same file on the Mac to answer.
+    private static func ask(_ box: URL, _ url: URL, _ languages: [String]) async throws -> String? {
+        let name = UUID().uuidString, answer = box.appendingPathComponent(name + ".txt")
+        try languages.joined(separator: ",").write(to: box.appendingPathComponent(name + ".languages"), atomically: true, encoding: .utf8)
+        try FileManager.default.copyItem(at: url, to: box.appendingPathComponent(name + ".part"))
+        try FileManager.default.moveItem(at: box.appendingPathComponent(name + ".part"), to: box.appendingPathComponent(name + ".m4a"))
+        for _ in 0..<200 {
+            if let text = try? String(contentsOf: answer, encoding: .utf8) { return text.isEmpty ? nil : text }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw Missing()
+    }
+    #endif
+
+    /// Arabic comes with an invisible direction mark in front.
+    private static let edges = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200E}\u{200F}"))
     static func read(_ url: URL, _ locale: Locale) async throws -> (text: String, score: Double) {
         let transcriber = transcriber(locale)
         let reading = Task { () -> (String, Double, Double) in
@@ -67,6 +87,6 @@ enum NottsSpeech {
             throw error
         }
         let (text, sum, count) = try await reading.value
-        return (text.trimmingCharacters(in: .whitespacesAndNewlines), count > 0 ? sum / count : 0)
+        return (text.trimmingCharacters(in: edges), count > 0 ? sum / count : 0)
     }
 }

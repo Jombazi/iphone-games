@@ -54,4 +54,8 @@ mkdir -p "$phone_app/Watch"; cp -R "$watch_app" "$phone_app/Watch/"
 codesign --force --sign - "$phone_app"
 xcrun simctl install "$phone" "$phone_app"
 xcrun simctl install "$watch" "$watch_app"
+export SIMCTL_CHILD_NOTTS_SPEECH_BOX="$RUNNER_TEMP/speech-box"
+mkdir -p "$SIMCTL_CHILD_NOTTS_SPEECH_BOX"
+"$RUNNER_TEMP/WatchSpeechTests" -serve "$SIMCTL_CHILD_NOTTS_SPEECH_BOX" & server=$!
+trap 'kill $server 2>/dev/null; cp "$shots"/*.png "$shots"/*.m4a "${BITRISE_DEPLOY_DIR:-$shots}/" 2>/dev/null || true' EXIT
 python3 .github/ci/notts-watch-pair.py "$phone" "$watch" "$app" "$shots"
