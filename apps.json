@@ -205,114 +205,25 @@
     },
     {
       "name": "Notts",
-      "bundleIdentifier": "com.jombazi.notts",
+      "bundleIdentifier": "com.jombazi.nottsapp",
       "developerName": "Jombazi",
       "subtitle": "Markdown notes and Live Pins.",
       "localizedDescription": "Capture Markdown notes, keep bookmarks, sync with a WebDAV vault, and pin notes as Live Activities.",
       "iconURL": "https://raw.githubusercontent.com/Jombazi/iphone-games/main/apps/notts/Assets.xcassets/AppIcon.appiconset/Icon.png",
       "tintColor": "#8042C9",
       "category": "productivity",
-      "version": "4.7",
-      "versionDate": "2026-12-28",
-      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-11/notts-v4.7.ipa",
-      "size": 1596525,
+      "version": "4.8",
+      "versionDate": "2026-12-30",
+      "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-12/notts-v4.8.ipa",
+      "size": 1618263,
       "versions": [
         {
-          "version": "4.7",
-          "buildVersion": "11",
-          "date": "2026-12-28",
-          "localizedDescription": "Bookmarks are now shared with the Windows app through a file of their own in the vault, which the first app to sync creates. The bookmark icon in the notes list is purple.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-11/notts-v4.7.ipa",
-          "size": 1596525,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "4.6",
-          "buildVersion": "10",
-          "date": "2026-12-28",
-          "localizedDescription": "Going on in a note right after it was uploaded no longer makes a conflict copy. The same fix covers bookmarks changed on the iPhone and notes deleted right after an edit.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-10/notts-v4.6.ipa",
-          "size": 1596955,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "4.5",
-          "buildVersion": "9",
-          "date": "2026-12-28",
-          "localizedDescription": "Hold a folder heading in the notes list to rename, move or delete the folder; tapping it still opens and closes the folder. Sorting bookmarks shows one Done button instead of two.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-9/notts-v4.5.ipa",
-          "size": 1595105,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "4.4",
-          "buildVersion": "8",
-          "date": "2026-12-28",
-          "localizedDescription": "Favorites are now called Bookmarks and are shared with Notts for Windows through the vault: adding, removing and sorting them on one side shows on the other after both have synced. Folder bookmarks made on Windows are kept. The one-time import of Obsidian bookmarks is gone.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-8/notts-v4.4.ipa",
-          "size": 1561831,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "4.3",
-          "buildVersion": "7",
-          "date": "2026-12-28",
-          "localizedDescription": "Deleting, renaming and moving a note sync after about 2 seconds, like typing. Unsent changes are uploaded when you leave the app, in the time iOS allows. Pulling down on the notes list syncs, and can be turned off in Settings, Vault.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-7/notts-v4.3.ipa",
-          "size": 1554824,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "4.2",
-          "buildVersion": "6",
-          "date": "2026-12-27",
-          "localizedDescription": "Lines with inline code have a copy button at the end, and code blocks have one at the top right. It works with the keyboard open or closed. Bold is in the Format menu with the other styles.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-6/notts-v4.2.ipa",
-          "size": 1544903,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "4.1",
-          "buildVersion": "5",
-          "date": "2026-12-27",
-          "localizedDescription": "Opened files have Done and Share. A tap on inline code copies it while reading. The vault address can be changed without reinstalling. Arabic lines read from the right. Live pins show the ribbon from the app icon.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-5/notts-v4.1.ipa",
-          "size": 1536277,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "4.0",
-          "buildVersion": "4",
-          "date": "2026-12-27",
-          "localizedDescription": "The first line of a note is its title, larger and bold, in the same text. Formatting is shown without Markdown symbols, and checkboxes can be tapped. Settings has seven pages, with choices for text, typing, the keyboard bar, new notes, the list, sync and the live card.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-4/notts-v4.0.ipa",
-          "size": 1496021,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "3.0",
-          "buildVersion": "3",
-          "date": "2026-12-27",
-          "localizedDescription": "Redesigned note list, menus and Settings. The list slides over the editor, and Checklist, Heading and Bold are on the keyboard bar. Delete asks first, and Settings saves when swiped away.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-3/notts-v3.0.ipa",
-          "size": 1224402,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "2.0",
-          "buildVersion": "2",
-          "date": "2026-12-27",
-          "localizedDescription": "Swipe right to the library, title new notes from the first line, and edit with Markdown Live Preview, Paste, and Undo/Redo. Scan PDFs or attach files and pictures.",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-2/notts-v2.0.ipa",
-          "size": 1113394,
-          "minOSVersion": "18.0"
-        },
-        {
-          "version": "1.0",
-          "buildVersion": "1",
-          "date": "2026-12-27",
-          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-1/notts-v1.0.ipa",
-          "size": 1039466,
+          "version": "4.8",
+          "buildVersion": "12",
+          "date": "2026-12-30",
+          "localizedDescription": "Sharing to Notts now saves a note without pinning it. New app ID: this version installs beside Notts 4.7 and earlier from this source.",
+          "downloadURL": "https://github.com/Jombazi/iphone-games/releases/download/notts-12/notts-v4.8.ipa",
+          "size": 1618263,
           "minOSVersion": "18.0"
         }
       ],
