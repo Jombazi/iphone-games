@@ -91,6 +91,9 @@ import Security
             Prefs.reset()
             UserDefaults.standard.removeObject(forKey: "sourceMode")
             #if NOTTS_TESTS
+            if ProcessInfo.processInfo.arguments.contains("-nottsImmediateIdle") {
+                UserDefaults.standard.set(0.0, forKey: "idleSeconds")
+            }
             if TestServer.start() { endpoint = TestServer.address; username = "test"; password = "test"; savedPassword = "test" }
             #endif
             if ProcessInfo.processInfo.arguments.contains("-nottsSamples") { addSamples() }
@@ -664,7 +667,7 @@ struct EditorScreen: View {
             NavigationStack {
                 NottsEditor(
                     text: Binding(get: { model.text }, set: { model.edited($0) }), focused: $focused,
-                    covered: sheetOpen, session: editing, sourceMode: sourceMode,
+                    covered: showLibrary || sheetOpen, session: editing, sourceMode: sourceMode,
                     style: prefs.style,
                     onPasteImage: { data in addAttachments([NottsAttachment(name: "Pasted Image.png", data: data, isImage: true)]) },
                     onAttach: { attachmentAction = $0 }, onOpen: openAttachment,
@@ -726,7 +729,7 @@ struct EditorScreen: View {
             started = true
             if prefs.start == .last, model.selected == nil {
                 await model.reload()
-                if !model.openLast(), model.selected == nil { focused = prefs.newNoteKeyboard }
+                if !model.openLast(), model.selected == nil { focused = prefs.newNoteKeyboard && !libraryVisible }
             }
         } else if attachmentAction == nil, prefs.idleSeconds >= 0, let last = inactiveAt, Date().timeIntervalSince(last) >= prefs.idleSeconds {
             startNote()
@@ -734,7 +737,7 @@ struct EditorScreen: View {
         inactiveAt = nil
         live.reload()
     }
-    private func startNote() { model.newNote(); focused = prefs.newNoteKeyboard }
+    private func startNote() { model.newNote(); focused = prefs.newNoteKeyboard && !libraryVisible }
     private func open(_ url: URL) async {
         do {
             await model.flush()
@@ -793,7 +796,8 @@ struct EditorScreen: View {
     private func closeLibrary(typing: Bool) { restoreKeyboard = typing; showLibrary = false }
     private func librarySettled(_ open: Bool) {
         libraryVisible = open
-        guard !open else { return }
+        // Discard pending editor focus only if the opening swipe completes.
+        if open { focused = false; return }
         if restoreKeyboard { focused = true }
         restoreKeyboard = false
     }
