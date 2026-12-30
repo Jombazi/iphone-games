@@ -73,11 +73,12 @@ struct WatchAsk: Codable {
     var waiting: [WatchPin]
 
     init(library: WatchLibrary, pins: Date, waiting: [WatchPin]) {
-        have = Data(capacity: library.notes.count * 24)
+        var bytes = Data(capacity: library.notes.count * 24)
         for note in library.notes {
-            withUnsafeBytes(of: note.id.uuid) { have.append(contentsOf: $0) }
-            withUnsafeBytes(of: note.mark.littleEndian) { have.append(contentsOf: $0) }
+            withUnsafeBytes(of: note.id.uuid) { bytes.append(contentsOf: $0) }
+            withUnsafeBytes(of: note.mark.littleEndian) { bytes.append(contentsOf: $0) }
         }
+        have = bytes
         self.pins = pins
         var room = 15_000
         self.waiting = waiting.filter { room -= $0.text.utf8.count + 200; return room > 0 }
