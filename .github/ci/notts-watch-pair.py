@@ -92,6 +92,11 @@ def launch():
     start(watch, wapp, '-pairTest')
 
 
+def listed():
+    lines = [l for l in applog(phone, '1m').splitlines() if 'installed ' in l]
+    return bool(lines) and 'installed true' in lines[-1]
+
+
 # After installing, the iPhone simulator's connection service often can't list the Watch apps and then
 # delivers nothing to any app. Starting both simulators again clears that. Only this first contact is retried.
 print('Load', os.getloadavg(), flush=True)
@@ -100,7 +105,11 @@ for attempt in range(1, 5):
     end = time.time() + 60
     while time.time() < end and not titles(): time.sleep(1)
     print(f'Start {attempt}: Watch has {len(titles())} notes\n' + '\n'.join(l for l in applog(phone, '2m').splitlines() if 'Watch' in l)[-1200:], flush=True)
-    if titles(): break
+    # Without this the iPhone refuses to send anything to a Watch app that is closed.
+    end = time.time() + 40
+    while titles() and time.time() < end and not listed(): time.sleep(5)
+    if titles() and listed(): break
+    print('The iPhone simulator does not list the Watch app', flush=True)
     if attempt < 4:
         for device in (watch, phone): sim('shutdown', device, check=False)
         for device in (phone, watch):
