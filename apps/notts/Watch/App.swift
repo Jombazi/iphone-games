@@ -65,6 +65,7 @@ import WidgetKit
         asking = true
         Task {
             defer { asking = false }
+            var empty = 0
             repeat {
                 askAgain = false
                 var more = true
@@ -73,7 +74,13 @@ import WidgetKit
                     guard session.activationState == .activated, session.isReachable else { return }
                     do {
                         let ask = try JSONEncoder().encode(WatchAsk(library: library, pins: snapshot.updated, waiting: waiting))
-                        guard let answer = try await Self.answer(to: ask) else { return }
+                        guard let answer = try await Self.answer(to: ask) else {
+                            // Notts on the iPhone is still starting.
+                            empty += 1
+                            guard empty < 5 else { return }
+                            try await Task.sleep(for: .seconds(2))
+                            continue
+                        }
                         if let pins = answer.pins { try accept(pins) }
                         var next = library
                         next.take(answer)

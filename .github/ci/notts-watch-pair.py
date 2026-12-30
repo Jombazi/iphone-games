@@ -44,8 +44,11 @@ def expect(what, test, seconds):
     shot(phone, 'failed-phone'); shot(watch, 'failed-watch')
     print(f'FAILED  {what} after {seconds} s; Watch has {len(titles())} notes, waiting {waiting()}, pins {pinned()}', flush=True)
     for device in (phone, watch):
+        print('--- app log', device, flush=True)
+        print(sim('spawn', device, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate',
+                  'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])
         print(sim('spawn', device, 'log', 'show', '--last', '3m', '--style', 'compact', '--predicate',
-                  'subsystem == "com.apple.wcd" OR subsystem == "com.jombazi.nottswatchtest" OR (category == "WC")', check=False)[-6000:])
+                  'subsystem == "com.apple.wcd"', check=False)[-3000:])
     sys.exit(1)
 
 
@@ -71,4 +74,5 @@ sim('terminate', phone, app)
 time.sleep(3)
 step(watch, wapp, 'dictate')
 expect('With Notts closed on the iPhone, a new note is kept on the Watch', lambda: 'Buy bread' in waiting() or titles().count('Buy bread') == 2, 30)
+print(sim('spawn', phone, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'subsystem == "com.jombazi.nottswatchtest"', check=False)[-3000:])
 print('Pair test passed', flush=True)

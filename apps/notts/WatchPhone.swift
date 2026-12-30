@@ -14,6 +14,8 @@ import OSLog
     private var library = WatchLibrary()
     private var sentFile: Date?
     private var fileWanted = false
+    /// The Watch app has asked for notes, so it is installed even when the system hasn't noticed yet.
+    private var asked = false
     /// A dictated note arrived. It is already in the inbox.
     static var received: @MainActor () -> Void = {}
     /// Brings `library` up to date before the Watch gets an answer.
@@ -22,12 +24,12 @@ import OSLog
     var wanted: Bool {
         guard WCSession.isSupported() else { return false }
         let session = WCSession.default
-        return session.activationState != .activated || (session.isPaired && session.isWatchAppInstalled)
+        return session.activationState != .activated || (session.isPaired && (session.isWatchAppInstalled || asked))
     }
     private var ready: WCSession? {
         guard WCSession.isSupported() else { return nil }
         let session = WCSession.default
-        return session.activationState == .activated && session.isPaired && session.isWatchAppInstalled ? session : nil
+        return session.activationState == .activated && session.isPaired && (session.isWatchAppInstalled || asked) ? session : nil
     }
 
     func send(_ snapshot: WatchPins) {
@@ -89,10 +91,15 @@ import OSLog
         guard let data = message["notts-ask"] as? Data, let ask = try? JSONDecoder().decode(WatchAsk.self, from: data) else { return reply.send([:]) }
         for note in ask.waiting { Self.keep(note) }
         Task { @MainActor in
+            self.asked = true
             await Self.prepare()
             // Without a loaded vault there is nothing to say about which notes exist.
             guard self.library.updated != .distantPast, let answer = try? self.library.answer(ask, pins: self.pins),
-                  let data = try? JSONEncoder().encode(answer) else { return reply.send([:]) }
+                  let data = try? JSONEncoder().encode(answer) else {
+                Self.log.notice("The Watch asked, no notes ready; installed \(WCSession.default.isWatchAppInstalled, privacy: .public)")
+                return reply.send([:])
+            }
+            Self.log.notice("The Watch asked: \(answer.changed.count, privacy: .public) of \(self.library.notes.count, privacy: .public) notes, \(data.count, privacy: .public) bytes; installed \(WCSession.default.isWatchAppInstalled, privacy: .public)")
             if answer.large { self.fileWanted = true; self.sendFile() }
             reply.send(["notts-answer": data])
         }
@@ -117,7 +124,7 @@ import OSLog
         let installed = session.isWatchAppInstalled
         Task { @MainActor [weak self] in
             self?.sentPins = nil
-            if !installed { self?.sentFile = nil; UserDefaults.standard.removeObject(forKey: Self.faceKey) }
+            if !installed { self?.asked = false; self?.sentFile = nil; UserDefaults.standard.removeObject(forKey: Self.faceKey) }
             self?.sendPins(); self?.sendFile()
         }
     }
