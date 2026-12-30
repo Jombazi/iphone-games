@@ -205,7 +205,9 @@ final class NottsUITests: XCTestCase {
         XCTAssertFalse(italic.exists)
         settings()
         app.buttons["settings.Keyboard bar"].tap()
-        for name in ["Add Italic", "Add Hide keyboard", "Add Quote"] {
+        // Top to bottom: on a short screen the last ones are only there after scrolling.
+        for name in ["Add Italic", "Add Quote", "Add Hide keyboard"] {
+            for _ in 0..<3 where !(app.buttons[name].waitForExistence(timeout: 2) && app.buttons[name].isHittable) { app.swipeUp() }
             XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 5))
             app.buttons[name].tap()
             XCTAssertTrue(app.buttons[name].waitForNonExistence(timeout: 5), name)
