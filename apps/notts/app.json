@@ -1,7 +1,7 @@
 {
   "bundle_id": "com.jombazi.nottsnotes",
   "title": "Notts",
-  "version": "4.9",
+  "version": "4.91",
   "watch": true,
   "url_schemes": [
     "notts"

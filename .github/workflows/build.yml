@@ -9,10 +9,6 @@ on:
         type: choice
         required: true
         options: [tap, four-in-a-row, minesweeper, sudoku, apptones, livepin, peel, notts]
-      build:
-        description: Build number (higher than the last one)
-        type: number
-        required: true
       validate_only:
         description: Test Notts without publishing a release
         type: boolean
@@ -36,7 +32,6 @@ jobs:
     timeout-minutes: 50
     env:
       APP_SLUG: ${{ inputs.app }}
-      BUILD_NUMBER: ${{ inputs.build }}
       VALIDATE_ONLY: ${{ inputs.validate_only }}
       ONLY_TESTS: ${{ inputs.only }}
     steps:
@@ -44,7 +39,6 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'Build must be a whole number.'; exit 1; }
           if [[ -n "$ONLY_TESTS" ]]; then
             [[ "$APP_SLUG" == notts && "$VALIDATE_ONLY" == true ]] || { echo 'A quick check is only for testing Notts.'; exit 1; }
             [[ "$ONLY_TESTS" =~ ^test[A-Za-z0-9]+(\ test[A-Za-z0-9]+)*$ ]] || { echo 'Give test names separated by single spaces.'; exit 1; }
@@ -96,4 +90,6 @@ jobs:
         if: ${{ !inputs.validate_only }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$APP_SLUG-$BUILD_NUMBER" dist/*.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$APP_SLUG $BUILD_NUMBER" --notes 'Unsigned app. Sign it before installing.'
+        run: |
+          version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "apps/$APP_SLUG/app.json")
+          gh release create "$APP_SLUG-$version" dist/*.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$APP_SLUG $version" --notes 'Unsigned app. Sign it before installing.'
