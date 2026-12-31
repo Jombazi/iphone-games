@@ -386,7 +386,7 @@ import Security
         defaults.set(new(Self.defaultFolder) ?? "", forKey: "newNoteFolder")
         newFolder = new(newFolder) ?? ""
         // The list keeps closed folders with a slash in front.
-        for (key, start) in [("listHidden", ""), ("listCollapsed", "/")] {
+        for (key, start) in [("listHidden", "")] {
             guard let old = defaults.string(forKey: key) else { continue }
             let lines = old.components(separatedBy: "\n").compactMap { line in
                 line.hasPrefix(start) ? new(String(line.dropFirst(start.count))).map { start + $0 } : line
@@ -943,23 +943,27 @@ struct LibraryScreen: View, Equatable {
     /// The panel always exists, so typing must not rebuild the whole list while it is off screen.
     nonisolated static func == (a: Self, b: Self) -> Bool { !a.visible && !b.visible }
     @State private var search = ""
-    @State private var searching = false
     @State private var found: [VaultNote] = []
-    @AppStorage("listCollapsed") private var storedCollapsed = ""
-    private var collapsed: Set<String> { Set(storedCollapsed.components(separatedBy: "\n")) }
+    /// The folder whose notes are listed. Nil: every note.
+    @State private var folder: String?
+    @State private var showsBookmarks = false
     @State private var editMode = EditMode.inactive
     @FocusState private var searchFocused: Bool
+    /// 1 at the standard text size.
+    @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 1
 
-    private struct NoteGroup: Identifiable { let id: String; let title: String; let notes: [VaultNote] }
+    private struct FolderCount: Identifiable { let id: String; let count: Int }
+    private struct Place: Hashable { let folder: String?, bookmarks: Bool, layout: Prefs.Layout }
+    private var tiles: Bool { prefs.layout == .tiles }
     private var bookmarks: [VaultNote] {
         model.bookmarks.compactMap { path in model.notes.first { $0.path == path } }
     }
-    /// A folder always lists every note in it. Bookmarks are a second way to reach a note, never a place it moves to.
-    private var groups: [NoteGroup] {
-        let listed = prefs.listed(model.notes)
-        guard prefs.folders else { return [NoteGroup(id: "/", title: "Notes", notes: sorted(listed))] }
-        let folders = Dictionary(grouping: listed) { NoteNaming.folder($0.path) }
-        return folders.keys.sorted().map { NoteGroup(id: "/" + $0, title: NoteNaming.folderName($0), notes: sorted(folders[$0] ?? [])) }
+    private func counted(_ listed: [VaultNote]) -> [FolderCount] {
+        guard prefs.folders else { return [] }
+        let counts = Dictionary(grouping: listed) { NoteNaming.folder($0.path) }.mapValues(\.count)
+        // The top of the vault alone would only repeat the whole list.
+        guard counts.keys.contains(where: { !$0.isEmpty }) else { return [] }
+        return counts.keys.sorted().map { FolderCount(id: $0, count: counts[$0] ?? 0) }
     }
     private struct Query: Equatable { let text: String, notes: [VaultNote] }
     /// Reads every note, so it stays off the main thread.
@@ -982,139 +986,321 @@ struct LibraryScreen: View, Equatable {
         }
         return prefs.reversed ? result.reversed() : result
     }
+    private func pinnedFirst(_ notes: [VaultNote]) -> [VaultNote] {
+        notes.filter { pinned.contains($0.id.uuidString) } + notes.filter { !pinned.contains($0.id.uuidString) }
+    }
 
     var body: some View {
+        let listed = prefs.listed(model.notes), groups = counted(listed)
+        let inBookmarks = showsBookmarks && prefs.bookmarks
+        let current = groups.contains { $0.id == folder } ? folder : nil
         NavigationStack {
-            ScrollViewReader { proxy in
-                List {
-                    if searching {
-                        TextField("Search", text: $search).focused($searchFocused).autocorrectionDisabled()
-                            .frame(minHeight: 32).id("search").onAppear { searchFocused = true }
-                            .listRowBackground(Color(Theme.textBackground))
+            GeometryReader { area in
+                VStack(spacing: 0) {
+                    searchField
+                    if tiles {
+                        tileSection(groups, current: current, inBookmarks: inBookmarks, tallest: area.size.height * 0.34)
+                    } else {
+                        barSection(groups, current: current, inBookmarks: inBookmarks, width: area.size.width)
                     }
-                    if search.isEmpty { sections } else { ForEach(found) { row($0) } }
+                    list(listed, current: current, inBookmarks: inBookmarks)
+                        .id(Place(folder: current, bookmarks: inBookmarks, layout: prefs.layout))
+                    if !searchFocused { footer }
                 }
-                .listStyle(.plain).themed()
-                .modifier(PullToSync(on: prefs.pullToSync, model: model))
-                .environment(\.editMode, $editMode)
-                .onChange(of: searching) { if searching { proxy.scrollTo("search", anchor: .top) } }
             }
-            .navigationTitle("Notes")
+            .background(Color(Theme.list).ignoresSafeArea())
+            .foregroundStyle(.white)
+            .navigationTitle("Notes").navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color(Theme.list), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 // EditButton keeps its state to the list, so the bar would not know about it.
                 ToolbarItem(placement: .topBarLeading) {
-                    if bookmarks.count > 1 || editMode.isEditing {
-                        Button(editMode.isEditing ? "Done" : "Edit") { withAnimation { editMode = editMode.isEditing ? .inactive : .active } }
+                    if (prefs.bookmarks && bookmarks.count > 1) || editMode.isEditing {
+                        Button(editMode.isEditing ? "Done" : "Edit") { toggleEditing() }
                     }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if editMode == .inactive {
-                        Button { searching.toggle(); search = "" } label: { Image(systemName: searching ? "xmark" : "magnifyingglass") }
-                            .accessibilityLabel(searching ? "Close search" : "Search")
-                        Button("Done") { close() }
-                    }
-                }
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Button(action: openSettings) { Image(systemName: "gearshape") }.accessibilityLabel("Settings")
-                    Button(action: openPins) { Image(systemName: "pin") }.accessibilityLabel("Live pins").disabled(!hasPins)
-                    if let problem = model.syncProblem {
-                        Button { model.error = problem } label: { Image(systemName: "exclamationmark.icloud") }.accessibilityLabel("Sync problem")
-                    }
-                    Spacer()
-                    Button(action: newNote) { Image(systemName: "square.and.pencil") }.accessibilityLabel("New note")
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !editMode.isEditing { Button("Done") { close() } }
                 }
             }
-            .toolbarBackground(Color(Theme.actionBarBackground), for: .bottomBar)
-            .toolbarBackground(.visible, for: .bottomBar)
         }
-        .tint(Color(Theme.tint))
+        .tint(Color(Theme.listTint))
         .task(id: Query(text: search, notes: search.isEmpty ? [] : model.notes)) { await find() }
-        .onChange(of: visible) { if !visible { searching = false; search = ""; editMode = .inactive } }
+        .onChange(of: visible) { if !visible { searchFocused = false; search = ""; editMode = .inactive } }
     }
-    @ViewBuilder private var sections: some View {
-        let bookmarks = prefs.bookmarks ? bookmarks : [], groups = groups.filter { !$0.notes.isEmpty }
-        // A lone "Notes" heading would only repeat the screen title.
-        let headed = !bookmarks.isEmpty || groups.count > 1 || groups.first?.id != "/"
-        if !bookmarks.isEmpty {
-            Section {
-                if !collapsed.contains("Bookmarks") {
-                    ForEach(bookmarks) { row($0) }.onMove { model.moveBookmarks($0, $1, visible: bookmarks.map(\.path)) }
+    /// Only the bookmarks have an order of their own.
+    private func toggleEditing() {
+        if !editMode.isEditing { searchFocused = false; search = ""; showsBookmarks = true }
+        withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+    }
+    private func show(bookmarks: Bool, folder: String?) {
+        editMode = .inactive
+        showsBookmarks = bookmarks
+        self.folder = folder
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField("Search", text: $search, prompt: Text("Search").foregroundStyle(Color(Theme.listCaption)))
+                .focused($searchFocused).autocorrectionDisabled().submitLabel(.search).foregroundStyle(.white).accessibilityLabel("Search")
+            if !search.isEmpty {
+                Button { search = "" } label: { Image(systemName: "xmark").frame(width: 34, height: 34).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).accessibilityLabel("Clear search").padding(.trailing, -9)
+            }
+        }
+        .font(.system(size: 15 * unit)).foregroundStyle(Color(Theme.listCaption))
+        .padding(.horizontal, 9).frame(minHeight: 34)
+        .background(Color(Theme.listField), in: RoundedRectangle(cornerRadius: 9))
+        .contentShape(Rectangle()).onTapGesture { searchFocused = true }
+        .padding(.horizontal, 14).padding(.top, 3)
+    }
+
+    // MARK: Tiles
+
+    private func tileSection(_ groups: [FolderCount], current: String?, inBookmarks: Bool, tallest: CGFloat) -> some View {
+        let height = CGFloat(groups.count) * 30.5 * unit
+        return VStack(spacing: 11) {
+            if prefs.bookmarks {
+                HStack(spacing: 9) {
+                    tab(groups.isEmpty ? "All notes" : "Folders", "folder", on: !inBookmarks) { show(bookmarks: false, folder: current) }
+                    tab("Bookmarks", "bookmark", on: inBookmarks) { show(bookmarks: true, folder: current) }
                 }
-            } header: { header("Bookmarks", id: "Bookmarks") }
-        }
-        ForEach(groups) { group in
-            Section {
-                if !headed || !collapsed.contains(group.id) { ForEach(group.notes) { row($0) } }
-            } header: { if headed { header(group.title, id: group.id, folder: String(group.id.dropFirst())) } }
-        }
-    }
-    private func header(_ title: String, id: String, folder: String = "") -> some View {
-        let closed = collapsed.contains(id)
-        func toggle() {
-            withAnimation {
-                storedCollapsed = (closed ? collapsed.subtracting([id]) : collapsed.union([id])).filter { !$0.isEmpty }.sorted().joined(separator: "\n")
+                .padding(.horizontal, 14)
+            }
+            if !inBookmarks, !groups.isEmpty {
+                ScrollView {
+                    VStack(spacing: 1.5 * unit) { ForEach(groups) { tile($0, on: $0.id == current) } }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(height, max(tallest, 61 * unit)))
+                .padding(.horizontal, 12)
             }
         }
-        let label = HStack {
-            Text(title)
-            Spacer()
-            Image(systemName: "chevron.down").rotationEffect(.degrees(closed ? -90 : 0)).accessibilityHidden(true)
+        .padding(.top, 10).padding(.bottom, 9)
+    }
+    private func tab(_ title: String, _ icon: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).accessibilityHidden(true)
+                Text(title).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .font(.system(size: 14.5 * unit, weight: .semibold))
+            .foregroundStyle(on ? Color(Theme.listInk) : .white)
+            .frame(maxWidth: .infinity, minHeight: 32.5)
+            .background(Color(on ? Theme.listTint : Theme.listControl), in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
         }
-        .font(.subheadline.weight(.semibold)).foregroundStyle(Color(Theme.caption))
-        .frame(minHeight: 44).contentShape(Rectangle())
-        return Group {
-            // The bookmarks and the top of the vault are no folders.
-            if folder.isEmpty {
-                Button { toggle() } label: { label }
+        .buttonStyle(.plain).accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
+    }
+    private func tile(_ group: FolderCount, on: Bool) -> some View {
+        folderButton(group, on: on) {
+            HStack(spacing: 0) {
+                Image(systemName: "folder").frame(width: 21 * unit).padding(.trailing, 17)
+                Text(NoteNaming.folderName(group.id)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(String(group.count)).monospacedDigit().foregroundStyle(on ? .white : Color(Theme.listCount)).padding(.trailing, 9)
+                Image(systemName: "chevron.right").font(.system(size: 12 * unit, weight: .semibold))
+            }
+            .font(.system(size: 14 * unit, weight: on ? .semibold : .medium))
+            .padding(.leading, 18).padding(.trailing, 12)
+            .frame(height: 29 * unit)
+            .background(Color(on ? Theme.listChosen : Theme.listControl), in: RoundedRectangle(cornerRadius: 9))
+        }
+    }
+
+    // MARK: Bar
+
+    @ViewBuilder private func barSection(_ groups: [FolderCount], current: String?, inBookmarks: Bool, width: CGFloat) -> some View {
+        let room = width - 28 - 8 - (prefs.bookmarks ? 82 * unit + 10 : 0)
+        let share = groups.isEmpty ? 0 : room / CGFloat(groups.count), fits = share >= 54 * unit
+        if prefs.bookmarks || !groups.isEmpty {
+            HStack(spacing: 10) {
+                if prefs.bookmarks { bookmarksButton(on: inBookmarks, current: current) }
+                if !groups.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            ForEach(groups) { barFolder($0, on: !inBookmarks && $0.id == current, width: fits ? share : 62 * unit) }
+                        }
+                    }
+                    .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .padding(4)
+                    .background(Color(Theme.listControl), in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 9)
+        } else {
+            Color.clear.frame(height: 9)
+        }
+    }
+    private func bookmarksButton(on: Bool, current: String?) -> some View {
+        Button { show(bookmarks: !on, folder: current) } label: {
+            VStack(spacing: 7) {
+                Image(systemName: "bookmark.fill").font(.system(size: 19 * unit)).accessibilityHidden(true)
+                Text("Bookmarks").font(.system(size: 12.5 * unit, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(Color(on ? Theme.listInk : Theme.listTint))
+            .frame(width: 82 * unit, height: 74 * unit)
+            .background(Color(on ? Theme.listTint : Theme.listControl), in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel("Bookmarks").accessibilityAddTraits(on ? .isSelected : [])
+    }
+    private func barFolder(_ group: FolderCount, on: Bool, width: CGFloat) -> some View {
+        folderButton(group, on: on) {
+            VStack(spacing: 6) {
+                Image(systemName: "folder").font(.system(size: 17 * unit)).frame(height: 19 * unit)
+                    .foregroundStyle(Color(on ? Theme.listInk : Theme.listIcon))
+                Text(NoteNaming.folderName(group.id)).font(.system(size: 12.5 * unit, weight: on ? .bold : .medium))
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
+                    .foregroundStyle(on ? Color(Theme.listInk) : .white)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 9).padding(.horizontal, 3)
+            .frame(width: width, height: 66 * unit)
+            .background(on ? Color(Theme.listTint) : .clear, in: RoundedRectangle(cornerRadius: 11))
+        }
+    }
+
+    /// Tap: only this folder's notes, or all again. Hold: rename, move or delete it.
+    private func folderButton<Label: View>(_ group: FolderCount, on: Bool, @ViewBuilder label: () -> Label) -> some View {
+        Button { show(bookmarks: false, folder: on ? nil : group.id) } label: { label().contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .contextMenu {
+                // The top of the vault is no folder.
+                if !group.id.isEmpty {
+                    Button { renameFolder(group.id) } label: { SwiftUI.Label("Rename", systemImage: "pencil") }
+                    Button { moveFolder(group.id) } label: { SwiftUI.Label("Move", systemImage: "folder") }
+                    Button(role: .destructive) { deleteFolder(group.id) } label: { SwiftUI.Label("Delete", systemImage: "trash") }
+                }
+            }
+            .accessibilityLabel(NoteNaming.folderName(group.id)).accessibilityValue("\(group.count)")
+            .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    // MARK: Notes
+
+    private func list(_ listed: [VaultNote], current: String?, inBookmarks: Bool) -> some View {
+        List {
+            if !search.isEmpty {
+                rows(pinnedFirst(found))
+            } else if inBookmarks {
+                let marked = pinnedFirst(bookmarks)
+                ForEach(marked) { row($0) }.onMove { model.moveBookmarks($0, $1, visible: marked.map(\.path)) }
+                if marked.isEmpty { nothing }
             } else {
-                // The heading of a list section never opens a contextMenu. This opens when held.
-                Menu {
-                    Button { renameFolder(folder) } label: { Label("Rename", systemImage: "pencil") }
-                    Button { moveFolder(folder) } label: { Label("Move", systemImage: "folder") }
-                    Button(role: .destructive) { deleteFolder(folder) } label: { Label("Delete", systemImage: "trash") }
-                } label: { label } primaryAction: { toggle() }
-                .menuStyle(.button)
+                rows(pinnedFirst(sorted(inside(current, listed))))
             }
         }
-        .buttonStyle(.plain)
-        .accessibilityValue(closed ? "Collapsed" : "Expanded")
+        .listStyle(.plain).scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+        .scrollDismissesKeyboard(.immediately)
+        .modifier(PullToSync(on: prefs.pullToSync, model: model))
+        .environment(\.editMode, $editMode)
     }
-    /// Uses the full width: the panel enters right edge first, so a row with only left-hand text slides in looking empty.
+    private func inside(_ folder: String?, _ notes: [VaultNote]) -> [VaultNote] {
+        guard let folder else { return notes }
+        return notes.filter { NoteNaming.folder($0.path) == folder }
+    }
+    @ViewBuilder private func rows(_ notes: [VaultNote]) -> some View {
+        ForEach(notes) { row($0) }
+        if notes.isEmpty { nothing }
+    }
+    private var nothing: some View {
+        Text("No notes").font(.system(size: 15 * unit)).foregroundStyle(Color(Theme.listCaption))
+            .padding(.vertical, 18).listRowBackground(Color.clear).listRowSeparator(.hidden)
+    }
     private func row(_ note: VaultNote) -> some View {
         let marked = model.bookmarks.contains(note.path), pin = pinned.contains(note.id.uuidString)
-        let summary = model.summary(note), title = summary.title, preview = prefs.previewLines > 0 ? summary.preview : ""
-        return Button { open(note) } label: {
-            VStack(spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title).font(.headline).lineLimit(1).frame(maxWidth: .infinity, alignment: side(title))
-                    Group {
-                        if pin { Image(systemName: "pin.fill").foregroundStyle(Color(Theme.flagged)).accessibilityLabel("Pinned") }
-                        if marked { Image(systemName: "bookmark.fill").foregroundStyle(Color(Theme.bookmark)).accessibilityLabel("Bookmarked") }
-                        if prefs.dates, let date = note.modified { Text(NoteNaming.when(date)).foregroundStyle(Color(Theme.caption)).fixedSize() }
-                    }
-                    .font(.subheadline)
+        let summary = model.summary(note), preview = prefs.previewLines > 0 ? summary.preview : ""
+        let date = prefs.dates ? note.modified.map { NoteNaming.when($0) } : nil
+        let spoken = [summary.title, pin ? "Pinned" : nil, marked ? "Bookmarked" : nil, date, preview.isEmpty ? nil : preview]
+        return Button { open(note) } label: { card(title: summary.title, preview: preview, date: date, pin: pin, marked: marked) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(spoken.compactMap { $0 }.joined(separator: ", "))
+            .listRowInsets(tiles ? EdgeInsets(top: 0, leading: 12, bottom: 3.4, trailing: 9) : EdgeInsets())
+            .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            .contextMenu {
+                Button { togglePin(note) } label: { Label(pin ? "Unpin" : "Pin", systemImage: pin ? "pin.slash" : "pin") }
+                Button { model.bookmark(note) } label: { Label(marked ? "Remove bookmark" : "Add bookmark", systemImage: marked ? "bookmark.slash" : "bookmark") }
+                Button { move(note) } label: { Label("Move", systemImage: "folder") }
+                Button { rename(note) } label: { Label("File name", systemImage: "pencil") }
+                Button(role: .destructive) { delete(note) } label: { Label("Delete", systemImage: "trash") }
+            }
+    }
+    private func card(title: String, preview: String, date: String?, pin: Bool, marked: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 4) {
+                if pin { Image(systemName: "pin.fill").foregroundStyle(Color(Theme.listPin)) }
+                if marked { Image(systemName: "bookmark.fill").foregroundStyle(Color(Theme.listTint)) }
+            }
+            .font(.system(size: (pin && marked ? 11 : 13) * unit)).padding(.top, 2)
+            .frame(width: 40)
+            VStack(spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(title).font(.system(size: (tiles ? 15 : 16) * unit, weight: .semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: side(title))
+                    if let date { Text(date).font(.system(size: 13 * unit)).foregroundStyle(Color(Theme.listCaption)).fixedSize() }
                 }
                 if !preview.isEmpty {
-                    Text(preview).font(.subheadline).foregroundStyle(Color(Theme.caption)).lineLimit(prefs.previewLines)
+                    Text(preview).font(.system(size: (tiles ? 12.6 : 13.5) * unit)).lineLimit(prefs.previewLines)
+                        .foregroundStyle(Color(tiles ? Theme.listPreview : Theme.listFaint))
                         .multilineTextAlignment(side(preview) == .trailing ? .trailing : .leading)
                         .frame(maxWidth: .infinity, alignment: side(preview))
                 }
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .listRowBackground(Color(Theme.textBackground)).listRowSeparatorTint(Color(Theme.border))
-        .contextMenu {
-            Button { togglePin(note) } label: { Label(pin ? "Unpin" : "Pin", systemImage: pin ? "pin.slash" : "pin") }
-            Button { model.bookmark(note) } label: { Label(marked ? "Remove bookmark" : "Add bookmark", systemImage: marked ? "bookmark.slash" : "bookmark") }
-            Button { move(note) } label: { Label("Move", systemImage: "folder") }
-            Button { rename(note) } label: { Label("File name", systemImage: "pencil") }
-            Button(role: .destructive) { delete(note) } label: { Label("Delete", systemImage: "trash") }
+        .padding(.top, tiles ? 6 : 9).padding(.bottom, tiles ? 7 : 10).padding(.trailing, 14)
+        .frame(minHeight: tiles ? 36 : 44, alignment: .top)
+        .background {
+            if tiles { RoundedRectangle(cornerRadius: 10).fill(Color(Theme.listCard)) }
         }
+        .overlay(alignment: .bottom) {
+            if !tiles { Color(Theme.listLine).frame(height: 1).padding(.leading, 40) }
+        }
+        .contentShape(Rectangle())
     }
     /// Arabic and Hebrew lines start at the right.
     private func side(_ text: String) -> Alignment {
         Pin.readsFromRight(text) == true ? .trailing : .leading
+    }
+
+    private var footer: some View {
+        HStack(spacing: 7) {
+            action("Settings", "gearshape", openSettings)
+            action("Live pins", "pin", openPins).disabled(!hasPins)
+            if let problem = model.syncProblem {
+                Button { model.error = problem } label: {
+                    Image(systemName: "exclamationmark.icloud").frame(width: 42, height: 42)
+                        .background(Color(Theme.listControl), in: RoundedRectangle(cornerRadius: 11))
+                }
+                .buttonStyle(.plain).foregroundStyle(Color(Theme.listPin)).accessibilityLabel("Sync problem")
+            }
+            action("New note", "square.and.pencil", main: true, newNote)
+        }
+        .padding(.horizontal, 10).padding(.top, 9).padding(.bottom, 4)
+    }
+    private func action(_ title: String, _ icon: String, main: Bool = false, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            HStack(spacing: 7) {
+                Image(systemName: icon).accessibilityHidden(true)
+                Text(title).lineLimit(1).minimumScaleFactor(0.6)
+            }
+            .font(.system(size: 14 * min(unit, 1.3), weight: .semibold))
+            .foregroundStyle(main ? Color(Theme.listInk) : .white)
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .background(Color(main ? Theme.listTint : Theme.listControl), in: RoundedRectangle(cornerRadius: 11))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ListAction()).accessibilityLabel(title)
+    }
+    /// Dims the button when it can't be used.
+    private struct ListAction: ButtonStyle {
+        @Environment(\.isEnabled) private var enabled
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(!enabled ? 0.4 : configuration.isPressed ? 0.65 : 1)
+        }
     }
 }
 

@@ -35,5 +35,20 @@ enum Theme {
     static let tintBlue = hex(0x0083a1)
     /// Not from the theme file: the purple the Windows app shows bookmarks in.
     static let bookmark = hex(0xc2aafa)
+    // the notes list, from the approved Tiles and Bar designs
+    static let list = hex(0x111112)
+    static let listTint = hex(0xc699fa)
+    static let listInk = hex(0x111111)
+    static let listField = hex(0x2a2a2c)
+    static let listControl = hex(0x252526)
+    static let listChosen = hex(0x594a72)
+    static let listCard = hex(0x242424)
+    static let listLine = hex(0x2f2f32)
+    static let listPin = hex(0xff9f8e)
+    static let listIcon = hex(0xd6d6da)
+    static let listCount = hex(0xc9c9cc)
+    static let listPreview = hex(0xf0f0f0)
+    static let listFaint = hex(0xb9b9bd)
+    static let listCaption = hex(0xa5a5aa)
 }
 #endif

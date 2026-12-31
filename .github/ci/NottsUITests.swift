@@ -490,7 +490,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertEqual(files(server), wanted, line: line)
     }
     @MainActor private func pullDown(_ app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.85)))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.45)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.95)))
     }
     /// Deleting, moving and renaming reach the server without waiting for the interval, and pulling down fetches.
     @MainActor func testChangesInTheListSync() throws {
@@ -563,12 +563,15 @@ final class NottsUITests: XCTestCase {
         }
         app.buttons["library.open"].tap()
         XCTAssertTrue(app.buttons["Bookmarks"].waitForExistence(timeout: 15))
-        waitForRows("Milk", 2); waitForRows("رحلة", 2); waitForRows("Old", 1)
+        waitForRows("Milk", 1); waitForRows("رحلة", 1); waitForRows("Old", 1)
+        sleep(1); app.buttons["Bookmarks"].tap()
+        waitForRows("Old", 0); waitForRows("Milk", 1); waitForRows("رحلة", 1)
         sleep(1); shot("bookmarks-from-windows")
         // Added here. The picture stays in the list although it is no note.
+        app.buttons["Folders"].tap(); waitForRows("Old", 1); sleep(1)
         pick("Old", "Add bookmark")
         wait(["Milk.md", door, trip, "Old.md"])
-        waitForRows("Old", 2)
+        app.buttons["Bookmarks"].tap(); waitForRows("Old", 1); sleep(1)
         // A renamed note keeps its bookmark, a deleted one loses it.
         pick("Old", "File name")
         let name = app.alerts["File name"].textFields.firstMatch
@@ -581,7 +584,6 @@ final class NottsUITests: XCTestCase {
         bar.buttons["Edit"].tap(); sleep(1); shot("bookmarks-edit")
         // One Done, and it ends the sorting instead of closing the list.
         XCTAssertEqual(bar.buttons.matching(identifier: "Done").count, 1)
-        XCTAssertFalse(bar.buttons["Search"].exists)
         // The panel leaves the right edge of the screen free; the grips are inside it.
         func grip(_ note: String, _ dy: CGFloat) -> XCUICoordinate {
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 62, dy: row(app, note).frame.midY + dy))
@@ -589,7 +591,6 @@ final class NottsUITests: XCTestCase {
         grip("Bread", 0).press(forDuration: 0.8, thenDragTo: grip("Milk", -12))
         sleep(1); bar.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(bar.buttons["Edit"].waitForExistence(timeout: 5))
-        XCTAssertTrue(bar.buttons["Search"].exists)
         XCTAssertEqual(bar.buttons.matching(identifier: "Done").count, 1)
         wait(["Bread.md", door, "Milk.md", trip])
         pick("Milk", "Delete")
@@ -604,11 +605,13 @@ final class NottsUITests: XCTestCase {
         XCTAssertLessThan(row(app, "رحلة").frame.minY, row(app, "Bread").frame.minY)
         try windowsSets([door, "Bread.md"])
         sleep(1); pullDown(app)
-        waitForRows("رحلة", 1); waitForRows("Bread", 2)
+        waitForRows("رحلة", 0); waitForRows("Bread", 1)
         XCTAssertEqual(bookmarks(), [door, "Bread.md"])
         pick("Bread", "Remove bookmark")
         wait([door])
-        XCTAssertTrue(app.buttons["Bookmarks"].waitForNonExistence(timeout: 5))
+        waitForRows("Bread", 0)
+        XCTAssertTrue(app.staticTexts["No notes"].waitForExistence(timeout: 5))
+        app.buttons["Folders"].tap(); waitForRows("Bread", 1); waitForRows("رحلة", 1)
         XCTAssertFalse(app.alerts["Error"].exists)
     }
     /// Holding a folder renames, moves and deletes it with everything in it.
@@ -618,7 +621,6 @@ final class NottsUITests: XCTestCase {
         func marked(_ list: String) -> String { "{\n  \"bookmarks\" : [\n\(list)\n  ],\n  \"version\" : 1\n}" }
         func hold(_ folder: String, _ action: String) {
             XCTAssertTrue(app.buttons[folder].firstMatch.waitForExistence(timeout: 10), folder)
-            // A menu reports a point beside its label as the place to touch. A finger lands on the heading.
             app.buttons[folder].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.2)
             XCTAssertTrue(app.buttons[action].firstMatch.waitForExistence(timeout: 5), action)
             sleep(1); if action == "Rename" { shot("folder-menu") }
@@ -637,17 +639,18 @@ final class NottsUITests: XCTestCase {
         row(app, "Budget").press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["Add bookmark"].firstMatch.waitForExistence(timeout: 5))
         sleep(1); touch(app.buttons["Add bookmark"].firstMatch); sleep(1)
-        // A tap still closes and opens the folder.
+        // A tap shows only that folder's notes, another one all of them.
         touch(app.buttons["Home"].firstMatch)
-        XCTAssertTrue(row(app, "Plan").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Budget").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Plan").exists)
         touch(app.buttons["Home"].firstMatch)
-        XCTAssertTrue(row(app, "Plan").waitForExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Budget").waitForExistence(timeout: 5))
         rename("Work", "Projects")
         var wanted = ["Milk.md": "Milk", "Projects/Budget.md": "Budget", "Projects/رحلة.md": "رحلة", "Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan", ".notts/bookmarks.json": marked("    \"Projects/Budget.md\"")]
         waitForFiles(server, wanted)
         XCTAssertTrue(app.buttons["Projects"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Work"].exists)
-        XCTAssertEqual(rows(app, "Budget").count, 2)
+        XCTAssertEqual(rows(app, "Budget").count, 1)
         // The name of another folder is refused.
         rename("Projects", "Home")
         XCTAssertTrue(app.alerts["Error"].waitForExistence(timeout: 15))
@@ -661,7 +664,7 @@ final class NottsUITests: XCTestCase {
         wanted = ["Milk.md": "Milk", "Home/Projects/Budget.md": "Budget", "Home/Projects/رحلة.md": "رحلة", "Home/Projects/_attachments/Door.png": "no picture", "Home/Plan.md": "Plan", ".notts/bookmarks.json": marked("    \"Home/Projects/Budget.md\"")]
         waitForFiles(server, wanted)
         XCTAssertTrue(app.buttons["Home/Projects"].waitForExistence(timeout: 10))
-        XCTAssertEqual(rows(app, "Budget").count, 2)
+        XCTAssertEqual(rows(app, "Budget").count, 1)
         let question = app.alerts["Delete folder?"]
         hold("Home", "Delete")
         XCTAssertTrue(question.waitForExistence(timeout: 5))
@@ -785,8 +788,10 @@ final class NottsUITests: XCTestCase {
         sleep(1); touch(app.buttons["Add bookmark"].firstMatch); sleep(1)
         app.buttons["library.open"].tap()
         XCTAssertTrue(app.buttons["Bookmarks"].waitForExistence(timeout: 5))
-        // Under Bookmarks and still in its folder.
-        XCTAssertEqual(rows(app, "Travel notes").count, 2)
+        // Under Bookmarks and still in the whole list.
+        XCTAssertEqual(rows(app, "Travel notes").count, 1)
+        sleep(1); app.buttons["Bookmarks"].tap(); sleep(1)
+        XCTAssertEqual(rows(app, "Travel notes").count, 1)
         sleep(1); shot("bookmark")
         app.navigationBars["Notes"].buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
@@ -814,8 +819,9 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(row(app, "Router").waitForExistence(timeout: 5))
         XCTAssertTrue(row(app, "Milk").exists)
         sleep(1); shot("notes")
-        app.navigationBars["Notes"].buttons["Search"].tap()
         XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        app.textFields["Search"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.typeText("hall"); sleep(1)
         XCTAssertTrue(row(app, "Router").exists)
@@ -1027,5 +1033,87 @@ final class NottsUITests: XCTestCase {
         sleep(1)
         XCTAssertFalse(library.exists)
         XCTAssertEqual(editor.value as? String, "Travel notes")
+    }
+    /// Both list layouts show the notes with and without an open folder, keep the folders on top, and switch in Settings.
+    @MainActor func testTilesAndBarLayouts() throws {
+        var files = ["Loose.md": "Loose\nIn no folder", ".notts/bookmarks.json": "{\"version\": 1, \"bookmarks\": [\"Travel/Paris.md\", \"Work/Launch.md\"]}",
+                     "Travel/Paris.md": "Paris\nMuseums and dinner", "Work/Launch.md": "Launch\nFreeze on Tuesday", "Work/رحلة.md": "رحلة\nالخروج الساعة 7"]
+        for i in 1...16 { files["Personal/List \(i).md"] = "List \(i)\nMilk, eggs, tomatoes" }
+        let (app, _) = try launchOnServer(files)
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Paris").waitForExistence(timeout: 20))
+        let travel = app.buttons["Travel"].firstMatch, marks = app.buttons["Bookmarks"].firstMatch
+        func check(_ name: String, leaveBookmarks: () -> Void) {
+            sleep(1); shot(name + "-all")
+            // Pinned notes come first, and their mark is left of the title.
+            XCTAssertLessThan(row(app, "Launch").frame.minY, row(app, "Paris").frame.minY, name)
+            let place = travel.frame
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.75)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.45)))
+            sleep(1); shot(name + "-scrolled")
+            XCTAssertEqual(travel.frame, place, name)
+            touch(travel)
+            XCTAssertTrue(row(app, "Launch").waitForNonExistence(timeout: 5), name)
+            XCTAssertTrue(row(app, "Paris").isHittable, name)
+            XCTAssertTrue(travel.isSelected, name)
+            sleep(1); shot(name + "-folder")
+            touch(travel)
+            XCTAssertTrue(row(app, "Launch").waitForExistence(timeout: 5), name)
+            touch(marks)
+            XCTAssertTrue(marks.isSelected, name)
+            XCTAssertEqual(rows(app, "Paris").count, 1, name)
+            XCTAssertEqual(rows(app, "Launch").count, 1, name)
+            XCTAssertFalse(rows(app, "Loose").firstMatch.exists, name)
+            sleep(1); shot(name + "-bookmarks")
+            leaveBookmarks()
+            XCTAssertTrue(row(app, "Launch").waitForExistence(timeout: 5), name)
+            XCTAssertFalse(marks.isSelected, name)
+        }
+        row(app, "Launch").press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Pin"].firstMatch.waitForExistence(timeout: 5))
+        sleep(1); touch(app.buttons["Pin"].firstMatch); sleep(3)
+        check("tiles") { app.buttons["Folders"].tap() }
+        touch(app.buttons["Settings"].firstMatch)
+        XCTAssertTrue(app.buttons["settings.Notes list"].waitForExistence(timeout: 5))
+        app.buttons["settings.Notes list"].tap()
+        let layout = app.buttons["settings.layout"].firstMatch
+        XCTAssertTrue(layout.waitForExistence(timeout: 5))
+        sleep(1); shot("layout-setting"); layout.tap()
+        XCTAssertTrue(app.buttons["Bar"].waitForExistence(timeout: 5))
+        sleep(1); app.buttons["Bar"].tap(); sleep(1)
+        app.navigationBars["Notes list"].buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Folders"].waitForNonExistence(timeout: 5))
+        check("bar") { touch(marks) }
+        touch(app.buttons["Live pins"].firstMatch)
+        let unpin = app.buttons["Unpin"].firstMatch
+        XCTAssertTrue(unpin.waitForExistence(timeout: 5)); unpin.tap()
+        XCTAssertFalse(app.alerts["Error"].exists)
+    }
+    /// More folders than fit in Bar: the row scrolls sideways and the list stays open.
+    @MainActor func testManyFoldersInBarScroll() throws {
+        var files: [String: String] = [:]
+        for i in 1...9 { files["Folder \(i)/Note \(i).md"] = "Note \(i)" }
+        let (app, _) = try launchOnServer(files)
+        app.buttons["library.open"].tap()
+        XCTAssertTrue(row(app, "Note 9").waitForExistence(timeout: 20))
+        touch(app.buttons["Settings"].firstMatch)
+        XCTAssertTrue(app.buttons["settings.Notes list"].waitForExistence(timeout: 5))
+        app.buttons["settings.Notes list"].tap()
+        let layout = app.buttons["settings.layout"].firstMatch
+        XCTAssertTrue(layout.waitForExistence(timeout: 5)); sleep(1); layout.tap()
+        XCTAssertTrue(app.buttons["Bar"].waitForExistence(timeout: 5)); sleep(1); app.buttons["Bar"].tap(); sleep(1)
+        app.navigationBars["Notes list"].buttons["Done"].tap()
+        let first = app.buttons["Folder 1"].firstMatch, last = app.buttons["Folder 9"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5)); sleep(1)
+        let y = first.frame.midY, origin = app.coordinate(withNormalizedOffset: .zero), before = first.frame.minX
+        for _ in 0..<4 {
+            origin.withOffset(CGVector(dx: 300, dy: y)).press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: 130, dy: y)))
+        }
+        sleep(1); shot("bar-many-folders")
+        XCTAssertTrue(app.navigationBars["Notes"].exists)
+        XCTAssertLessThan(first.exists ? first.frame.minX : -1000, before)
+        touch(last)
+        XCTAssertTrue(row(app, "Note 1").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row(app, "Note 9").exists)
     }
 }

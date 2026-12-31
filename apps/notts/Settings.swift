@@ -6,6 +6,7 @@ import UIKit
 struct Prefs: DynamicProperty {
     enum Start: String, CaseIterable { case new, last }
     enum Sort: String, CaseIterable { case edited, title }
+    enum Layout: String, CaseIterable { case tiles, bar }
     enum PhotoSize: String, CaseIterable {
         case original, large, medium, small
         /// The longest side.
@@ -45,6 +46,7 @@ struct Prefs: DynamicProperty {
     @AppStorage("newNoteKeyboard") var newNoteKeyboard = true
     @AppStorage("confirmDelete") var confirmDelete = true
 
+    @AppStorage("listLayout") var layout = Layout.tiles
     @AppStorage("listSort") var sort = Sort.edited
     @AppStorage("listFolders") var folders = true
     @AppStorage("listPreviewLines") var previewLines = 1
@@ -372,6 +374,7 @@ private struct ListSettings: View {
     private var prefs = Prefs()
     var body: some View {
         SettingsPage(title: "Notes list") {
+            Section { Choice("Layout", prefs.$layout).accessibilityIdentifier("settings.layout") }
             Section {
                 Picker("Sort by", selection: prefs.$sort) {
                     Text("Last edited").tag(Prefs.Sort.edited)
