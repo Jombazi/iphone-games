@@ -141,7 +141,11 @@ final class NottsUITests: XCTestCase {
     @MainActor private func shot(_ name: String) {
         let folder = URL(fileURLWithPath: "/tmp/notts-shots", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
+        let screenshot = XCUIScreen.main.screenshot()
+        try? screenshot.pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name; attachment.lifetime = .keepAlways
+        add(attachment)
     }
     @MainActor func testFormattingScreens() throws {
         let app = XCUIApplication()
@@ -1038,7 +1042,8 @@ final class NottsUITests: XCTestCase {
     @MainActor func testTilesAndBarLayouts() throws {
         var files = ["Loose.md": "Loose\nIn no folder", ".notts/bookmarks.json": "{\"version\": 1, \"bookmarks\": [\"Travel/Paris.md\", \"Work/Launch.md\"]}",
                      "Travel/Paris.md": "Paris\nMuseums and dinner", "Work/Launch.md": "Launch\nFreeze on Tuesday", "Work/رحلة.md": "رحلة\nالخروج الساعة 7"]
-        for i in 1...16 { files["Personal/List \(i).md"] = "List \(i)\nMilk, eggs, tomatoes" }
+        // Same date, so the order is by path: these come last and leave the notes above on screen.
+        for i in 1...16 { files["Writing/List \(i).md"] = "List \(i)\nMilk, eggs, tomatoes" }
         let (app, _) = try launchOnServer(files)
         app.buttons["library.open"].tap()
         XCTAssertTrue(row(app, "Paris").waitForExistence(timeout: 20))
