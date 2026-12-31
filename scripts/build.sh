@@ -26,7 +26,7 @@ app_intents=false
 python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("app_intents") is not True)' "$app_dir/app.json" && app_intents=true
 watch=false
 if python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("watch") is not True)' "$app_dir/app.json"; then
-  [[ "$slug" == notts && "$mode" == unsigned && "${BUILD_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] || { echo 'The Watch app needs an unsigned Notts build with a build number.'; exit 1; }
+  [[ "$slug" == notts && "$mode" == unsigned ]] || { echo 'The Watch app needs an unsigned Notts build.'; exit 1; }
   watch=true
 fi
 sources=("$app_dir/App.swift")
@@ -109,7 +109,8 @@ if [[ "$mode" == signed && "${USE_APP_GROUP:-}" == true ]]; then
   app_group=$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["com.apple.security.application-groups"][0])' "$work/entitlements.plist")
 fi
 
-builds=("${BUILD_NUMBER:-1}")
+build_number=$(python3 scripts/build_number.py "$app_dir/app.json")
+builds=("$build_number")
 if [[ "$mode" == signed ]]; then
   # Live build on the install page + 1 (shared by GitHub Actions and Codemagic).
   builds=("$(python3 -B scripts/next_build.py "$bundle_id")")

@@ -166,7 +166,17 @@ final class NottsPanelsController: UIViewController, UIGestureRecognizerDelegate
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
         guard animator == nil, let pan = recognizer as? UIPanGestureRecognizer else { return false }
         let speed = pan.velocity(in: view)
+        if open, scrollsSideways(at: pan.location(in: view)) { return false }
         return abs(speed.x) > abs(speed.y) && abs(speed.y) <= 400 && (open ? speed.x < 0 : speed.x > 0)
+    }
+    /// A row of folders wider than the library scrolls; the panel leaves that drag to it.
+    private func scrollsSideways(at point: CGPoint) -> Bool {
+        var hit = view.hitTest(point, with: nil)
+        while let current = hit, current !== view {
+            if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1 { return true }
+            hit = current.superview
+        }
+        return false
     }
     /// Vertical scrolling waits only until this pan has seen that the drag is not sideways.
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {

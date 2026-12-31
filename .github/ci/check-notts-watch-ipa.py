@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Check the unsigned device package, not the simulator product."""
 import json
-import os
 import plistlib
 import struct
 import sys
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+from build_number import build_number
 
 
 def require(condition, message):
@@ -15,7 +17,7 @@ def require(condition, message):
 
 
 manifest = json.loads((Path(__file__).resolve().parents[2] / 'apps/notts/app.json').read_text())
-version, build = manifest['version'], os.environ['BUILD_NUMBER']
+version, build = manifest['version'], build_number(manifest['version'])
 with ZipFile(sys.argv[1]) as ipa:
     require(ipa.testzip() is None, 'Corrupt IPA')
     files = set(ipa.namelist())
