@@ -2,6 +2,52 @@ import XCTest
 import UIKit
 
 final class NottsUITests: XCTestCase {
+    @MainActor func testNotesListHasNoHeader() throws {
+        let (app, _) = try launchOnServer([
+            "Maple.md": "Maple\nCheck the watering schedule",
+            "Cedar.md": "Cedar\nPick up a planter",
+            ".notts/bookmarks.json": "{\"version\": 1, \"bookmarks\": [\"Maple.md\", \"Cedar.md\"]}"
+        ])
+        app.buttons["library.open"].tap()
+        let search = app.textFields["Search"]
+
+        func check(_ layout: String) {
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            XCTAssertTrue(row(app, "Maple").waitForExistence(timeout: 10))
+            XCTAssertFalse(app.navigationBars["Notes"].exists)
+            XCTAssertFalse(app.buttons["Edit"].exists)
+            XCTAssertFalse(app.buttons["Done"].exists)
+            let evidence = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            evidence.name = layout + "-without-header"
+            evidence.lifetime = .keepAlways
+            add(evidence)
+        }
+
+        check("tiles")
+        touch(app.buttons["Settings"].firstMatch)
+        let notesSettings = app.buttons["settings.Notes list"], layout = app.buttons["settings.layout"].firstMatch
+        XCTAssertTrue(notesSettings.waitForExistence(timeout: 5)); notesSettings.tap()
+        XCTAssertTrue(layout.waitForExistence(timeout: 5)); layout.tap()
+        let bar = app.buttons["Bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5)); bar.tap()
+        app.navigationBars["Notes list"].buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["All notes"].waitForNonExistence(timeout: 5))
+        check("bar")
+
+        app.buttons["Bookmarks"].tap()
+        row(app, "Maple").press(forDuration: 1.2)
+        let reorder = app.buttons["Reorder bookmarks"].firstMatch
+        XCTAssertTrue(reorder.waitForExistence(timeout: 5)); touch(reorder)
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5)); touch(done)
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(search.exists)
+
+        dismissNotes(app)
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["library.open"].exists)
+    }
+
     @MainActor func testSwipePreservesDraftAndOpensReadableLibrary() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests"]
@@ -11,15 +57,15 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         editor.typeText("Travel notes\nBring a map")
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.43)).press(forDuration: 0.03, thenDragTo: editor.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.43)))
-        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
         XCTAssertTrue(row(app, "Travel notes").exists)
-        app.navigationBars["Notes"].buttons["Done"].tap()
+        dismissNotes(app)
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
         tapBelowText(editor)
         editor.typeText("!")
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.43)).press(forDuration: 0.03, thenDragTo: editor.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.43)))
-        XCTAssertFalse(app.navigationBars["Notes"].exists)
+        XCTAssertFalse(app.textFields["Search"].exists)
         XCTAssertTrue(editor.exists)
     }
     @MainActor func testTopBarUndoRedoRestoresTypedText() throws {
@@ -51,7 +97,7 @@ final class NottsUITests: XCTestCase {
             let y = 0.32
             app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: y)).press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: y)), withVelocity: speed, thenHoldForDuration: 0)
         }
-        let library = app.navigationBars["Notes"]
+        let library = app.textFields["Search"]
         drag(0.2, 0.27, 60); sleep(1)
         XCTAssertFalse(library.exists)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
@@ -81,7 +127,7 @@ final class NottsUITests: XCTestCase {
     /// Before "New note after" has passed, the list is still there and has no keyboard.
     @MainActor func testNotesListDoesNotShowEditorKeyboardAfterResume() {
         let (app, editor) = launch(typing: "Keyboard check")
-        let notes = app.navigationBars["Notes"], keyboard = app.keyboards.firstMatch
+        let notes = app.textFields["Search"], keyboard = app.keyboards.firstMatch
         app.buttons["library.open"].tap()
         XCTAssertTrue(notes.waitForExistence(timeout: 5))
         XCTAssertTrue(row(app, "Keyboard check").waitForExistence(timeout: 5))
@@ -98,7 +144,7 @@ final class NottsUITests: XCTestCase {
     /// Once "New note after" has passed, the app opens on a new note, also when it was left in the list.
     @MainActor func testReopeningFromTheNotesListStartsANewNote() {
         let (app, editor) = launch(["-nottsImmediateIdle"], typing: "Idle check")
-        let notes = app.navigationBars["Notes"], keyboard = app.keyboards.firstMatch
+        let notes = app.textFields["Search"], keyboard = app.keyboards.firstMatch
         app.buttons["library.open"].tap()
         XCTAssertTrue(notes.waitForExistence(timeout: 5))
         XCTAssertTrue(row(app, "Idle check").waitForExistence(timeout: 5))
@@ -116,7 +162,7 @@ final class NottsUITests: XCTestCase {
     }
     @MainActor func testNotesListRenameKeepsItsOwnKeyboard() {
         let (app, _) = launch(typing: "Rename check")
-        let notes = app.navigationBars["Notes"], keyboard = app.keyboards.firstMatch
+        let notes = app.textFields["Search"], keyboard = app.keyboards.firstMatch
         app.buttons["library.open"].tap()
         XCTAssertTrue(notes.waitForExistence(timeout: 5))
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
@@ -205,6 +251,9 @@ final class NottsUITests: XCTestCase {
     @MainActor private func tapBelowText(_ editor: XCUIElement) { editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap() }
     /// A real touch at the button's position: XCTest calls some toolbar items "not hittable" and refuses element taps.
     @MainActor private func touch(_ element: XCUIElement) { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+    @MainActor private func dismissNotes(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.5)).tap()
+    }
     @MainActor private func launch(_ arguments: [String] = [], typing text: String) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests"] + arguments
@@ -219,7 +268,7 @@ final class NottsUITests: XCTestCase {
     @MainActor func testSettingsFromLibrary() throws {
         let (app, editor) = launch(typing: "Travel notes\nBring a map")
         app.buttons["library.open"].tap()
-        let library = app.navigationBars["Notes"]
+        let library = app.textFields["Search"]
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         sleep(1)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
@@ -251,7 +300,7 @@ final class NottsUITests: XCTestCase {
         settings.buttons["Done"].tap()
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        library.buttons["Done"].tap()
+        dismissNotes(app)
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
         tapBelowText(editor)
         editor.typeText("!")
@@ -262,14 +311,14 @@ final class NottsUITests: XCTestCase {
         let (app, editor) = launch(typing: "Travel notes\nBring a map")
         func settings() {
             app.buttons["library.open"].tap()
-            XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
             sleep(1); touch(app.buttons["Settings"].firstMatch)
             XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         }
         func type() {
-            XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
-            app.navigationBars["Notes"].buttons["Done"].tap()
-            XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
+            dismissNotes(app)
+            XCTAssertTrue(app.textFields["Search"].waitForNonExistence(timeout: 5))
             tapBelowText(editor)
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         }
@@ -310,7 +359,7 @@ final class NottsUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests", "-nottsSamples"]
         app.launch()
-        let editor = app.textViews.firstMatch, library = app.navigationBars["Notes"]
+        let editor = app.textViews.firstMatch, library = app.textFields["Search"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         func open(_ title: String) {
             app.buttons["library.open"].tap()
@@ -348,7 +397,7 @@ final class NottsUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests", "-nottsSamples"]
         app.launch()
-        let editor = app.textViews.firstMatch, library = app.navigationBars["Notes"], file = app.navigationBars["Manual.pdf"]
+        let editor = app.textViews.firstMatch, library = app.textFields["Search"], file = app.navigationBars["Manual.pdf"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         app.buttons["library.open"].tap()
         XCTAssertTrue(row(app, "Heating").waitForExistence(timeout: 8))
@@ -400,9 +449,9 @@ final class NottsUITests: XCTestCase {
         XCTAssertFalse(copied.waitForExistence(timeout: 1))
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         app.buttons["library.open"].tap()
-        let library = app.navigationBars["Notes"]
+        let library = app.textFields["Search"]
         XCTAssertTrue(library.waitForExistence(timeout: 5))
-        sleep(1); library.buttons["Done"].tap()
+        sleep(1); dismissNotes(app)
         XCTAssertTrue(library.waitForNonExistence(timeout: 5)); sleep(1)
         code.tap()
         XCTAssertTrue(copied.waitForExistence(timeout: 2))
@@ -430,9 +479,9 @@ final class NottsUITests: XCTestCase {
         touch(app.buttons["Paste"].firstMatch); sleep(1)
         XCTAssertEqual(markdown(app, editor), "Router\n`abc 12345`\nEndabc 12345")
         app.buttons["library.open"].tap()
-        let library = app.navigationBars["Notes"]
+        let library = app.textFields["Search"]
         XCTAssertTrue(library.waitForExistence(timeout: 5))
-        sleep(1); library.buttons["Done"].tap()
+        sleep(1); dismissNotes(app)
         XCTAssertTrue(library.waitForNonExistence(timeout: 5)); sleep(1)
         XCTAssertFalse(copied.exists)
         button.tap()
@@ -444,7 +493,7 @@ final class NottsUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests", "-nottsCode"]
         app.launch()
-        let editor = app.textViews.firstMatch, library = app.navigationBars["Notes"], note = row(app, "Commands"), copied = app.staticTexts["Copied"]
+        let editor = app.textViews.firstMatch, library = app.textFields["Search"], note = row(app, "Commands"), copied = app.staticTexts["Copied"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         app.buttons["library.open"].tap()
         XCTAssertTrue(note.waitForExistence(timeout: 8))
@@ -584,19 +633,18 @@ final class NottsUITests: XCTestCase {
         sleep(1); name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "Bread.md")
         app.alerts["File name"].buttons["Save"].tap()
         wait(["Milk.md", door, trip, "Bread.md"])
-        // Sorted here.
-        let bar = app.navigationBars["Notes"]
-        bar.buttons["Edit"].tap(); sleep(1); shot("bookmarks-edit")
-        // One Done, and it ends the sorting instead of closing the list.
-        XCTAssertEqual(bar.buttons.matching(identifier: "Done").count, 1)
+        // Sorted here through the bookmarked row's menu.
+        pick("Bread", "Reorder bookmarks"); shot("bookmarks-edit")
+        let done = app.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
         // The panel leaves the right edge of the screen free; the grips are inside it.
         func grip(_ note: String, _ dy: CGFloat) -> XCUICoordinate {
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 62, dy: row(app, note).frame.midY + dy))
         }
         grip("Bread", 0).press(forDuration: 0.8, thenDragTo: grip("Milk", -12))
-        sleep(1); bar.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(bar.buttons["Edit"].waitForExistence(timeout: 5))
-        XCTAssertEqual(bar.buttons.matching(identifier: "Done").count, 1)
+        sleep(1); touch(done)
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].exists)
         wait(["Bread.md", door, "Milk.md", trip])
         pick("Milk", "Delete")
         XCTAssertTrue(app.alerts["Delete note?"].waitForExistence(timeout: 5))
@@ -700,7 +748,7 @@ final class NottsUITests: XCTestCase {
         app.buttons["library.open"].tap()
         XCTAssertTrue(row(app, "Milk").waitForExistence(timeout: 15))
         sleep(1); row(app, "Milk").tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].waitForNonExistence(timeout: 5))
         let editor = app.textViews.firstMatch
         tapBelowText(editor)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -729,7 +777,7 @@ final class NottsUITests: XCTestCase {
         app.buttons["library.open"].tap()
         XCTAssertTrue(row(app, "Milk").waitForExistence(timeout: 15))
         sleep(1); row(app, "Milk").tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].waitForNonExistence(timeout: 5))
         let editor = app.textViews.firstMatch
         tapBelowText(editor)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -798,8 +846,8 @@ final class NottsUITests: XCTestCase {
         sleep(1); app.buttons["Bookmarks"].tap(); sleep(1)
         XCTAssertEqual(rows(app, "Travel notes").count, 1)
         sleep(1); shot("bookmark")
-        app.navigationBars["Notes"].buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        dismissNotes(app)
+        XCTAssertTrue(app.textFields["Search"].waitForNonExistence(timeout: 5))
         func askToDelete() {
             touch(app.buttons["More"].firstMatch)
             XCTAssertTrue(app.buttons["Delete"].firstMatch.waitForExistence(timeout: 5))
@@ -833,7 +881,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertFalse(row(app, "Milk").exists)
         shot("search")
         row(app, "Router").tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(editor.value as? String, "Router\nHallway")
     }
     /// Pinning from the list, without opening the note. The Lock Screen card itself can't be checked here.
@@ -856,7 +904,7 @@ final class NottsUITests: XCTestCase {
         unpin.tap()
         XCTAssertTrue(unpin.waitForNonExistence(timeout: 5))
         pins.buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
         XCTAssertFalse(livePins.isEnabled)
     }
     /// A note dictated on the Watch appears once in the list and leaves the open note alone.
@@ -891,7 +939,7 @@ final class NottsUITests: XCTestCase {
         let livePins = app.buttons["Live pins"].firstMatch
         open("save", "Shared words")
         XCTAssertFalse(livePins.isEnabled)
-        app.navigationBars["Notes"].buttons["Done"].tap(); sleep(1)
+        dismissNotes(app); sleep(1)
         open("pin", "Pinned words")
         XCTAssertTrue(livePins.isEnabled)
         touch(livePins)
@@ -903,7 +951,7 @@ final class NottsUITests: XCTestCase {
     /// Opening a note never takes it out of its folder. A new note starts in the chosen folder, and any note can move.
     @MainActor func testFoldersKeepTheirNotesAndTakeNewOnes() throws {
         let (app, editor) = launch(["-newNoteFolder", "Work"], typing: "Budget")
-        let folder = app.buttons["editor.folder"], picker = app.navigationBars["Folder"], library = app.navigationBars["Notes"]
+        let folder = app.buttons["editor.folder"], picker = app.navigationBars["Folder"], library = app.textFields["Search"]
         XCTAssertEqual(folder.value as? String, "Work")
         touch(app.navigationBars.firstMatch.buttons["New note"]); sleep(1)
         touch(folder)
@@ -944,11 +992,11 @@ final class NottsUITests: XCTestCase {
     @MainActor func testSlowSlideForTheRecording() throws {
         let (app, _) = launch(["-slowPanels"], typing: "Travel notes\nBring a map")
         app.buttons["library.open"].tap()
-        let library = app.navigationBars["Notes"]
+        let library = app.textFields["Search"]
         XCTAssertTrue(library.waitForExistence(timeout: 15))
         sleep(2)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
-        library.buttons["Done"].tap()
+        dismissNotes(app)
         XCTAssertTrue(library.waitForNonExistence(timeout: 15))
         sleep(2)
     }
@@ -971,9 +1019,9 @@ final class NottsUITests: XCTestCase {
         XCTAssertEqual(markdown(app, editor), "- [ ] milk")
         // Ticking a box while only reading must not bring the keyboard up.
         app.buttons["library.open"].tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
-        sleep(1); app.navigationBars["Notes"].buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
+        sleep(1); dismissNotes(app)
+        XCTAssertTrue(app.textFields["Search"].waitForNonExistence(timeout: 5))
         box.tap()
         XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
         XCTAssertEqual(editor.value as? String, "\(drawn)milk")
@@ -1000,7 +1048,7 @@ final class NottsUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests", "-nottsSamples"]
         app.launch()
-        let editor = app.textViews.firstMatch, library = app.navigationBars["Notes"], trip = row(app, "رحلة")
+        let editor = app.textViews.firstMatch, library = app.textFields["Search"], trip = row(app, "رحلة")
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         app.buttons["library.open"].tap()
         XCTAssertTrue(trip.waitForExistence(timeout: 8))
@@ -1031,7 +1079,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         editor.typeText("Travel notes")
         app.buttons["library.open"].tap()
-        let library = app.navigationBars["Notes"]
+        let library = app.textFields["Search"]
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         sleep(1)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.5)).tap()
@@ -1092,7 +1140,7 @@ final class NottsUITests: XCTestCase {
         let bar = app.buttons["Bar"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5)); bar.tap()
         app.navigationBars["Notes list"].buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Folders"].waitForNonExistence(timeout: 5))
         try check("bar")
     }
@@ -1145,7 +1193,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Bar"].waitForExistence(timeout: 5))
         sleep(1); app.buttons["Bar"].tap(); sleep(1)
         app.navigationBars["Notes list"].buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Search"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Folders"].waitForNonExistence(timeout: 5))
         check("bar") { touch(marks) }
         touch(app.buttons["Live pins"].firstMatch)
@@ -1174,7 +1222,7 @@ final class NottsUITests: XCTestCase {
             origin.withOffset(CGVector(dx: 300, dy: y)).press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: 130, dy: y)))
         }
         sleep(1); shot("bar-many-folders")
-        XCTAssertTrue(app.navigationBars["Notes"].exists)
+        XCTAssertTrue(app.textFields["Search"].exists)
         XCTAssertLessThan(first.exists ? first.frame.minX : -1000, before)
         touch(last)
         XCTAssertTrue(row(app, "Note 1").waitForNonExistence(timeout: 5))

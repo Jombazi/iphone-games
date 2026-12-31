@@ -994,38 +994,23 @@ struct LibraryScreen: View, Equatable {
         let listed = prefs.listed(model.notes), groups = counted(listed)
         let inBookmarks = showsBookmarks && prefs.bookmarks
         let current = groups.contains { $0.id == folder } ? folder : nil
-        NavigationStack {
-            GeometryReader { area in
-                VStack(spacing: 0) {
-                    searchField
-                    if tiles {
-                        tileSection(groups, current: current, inBookmarks: inBookmarks, tallest: area.size.height * 0.34)
-                    } else {
-                        barSection(groups, current: current, inBookmarks: inBookmarks, width: area.size.width)
-                    }
-                    list(listed, current: current, inBookmarks: inBookmarks)
-                        .id(Place(folder: current, bookmarks: inBookmarks, layout: prefs.layout))
-                    if !searchFocused { footer }
+        GeometryReader { area in
+            VStack(spacing: 0) {
+                searchField
+                if tiles {
+                    tileSection(groups, current: current, inBookmarks: inBookmarks, tallest: area.size.height * 0.34)
+                } else {
+                    barSection(groups, current: current, inBookmarks: inBookmarks, width: area.size.width)
                 }
-            }
-            .background(Color(Theme.list).ignoresSafeArea())
-            .foregroundStyle(.white)
-            .navigationTitle("Notes").navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color(Theme.list), for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                // EditButton keeps its state to the list, so the bar would not know about it.
-                ToolbarItem(placement: .topBarLeading) {
-                    if (prefs.bookmarks && bookmarks.count > 1) || editMode.isEditing {
-                        Button(editMode.isEditing ? "Done" : "Edit") { toggleEditing() }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if !editMode.isEditing { Button("Done") { close() } }
-                }
+                list(listed, current: current, inBookmarks: inBookmarks)
+                    .id(Place(folder: current, bookmarks: inBookmarks, layout: prefs.layout))
+                if !searchFocused { footer }
             }
         }
+        .background(Color(Theme.list).ignoresSafeArea())
+        .foregroundStyle(.white)
         .tint(Color(Theme.listTint))
+        .accessibilityAction(.escape) { close() }
         .task(id: Query(text: search, notes: search.isEmpty ? [] : model.notes)) { await find() }
         .onChange(of: visible) { if !visible { searchFocused = false; search = ""; editMode = .inactive } }
     }
@@ -1187,7 +1172,8 @@ struct LibraryScreen: View, Equatable {
                 rows(pinnedFirst(found))
             } else if inBookmarks {
                 let marked = pinnedFirst(bookmarks)
-                ForEach(marked) { row($0) }.onMove { model.moveBookmarks($0, $1, visible: marked.map(\.path)) }
+                ForEach(marked) { row($0, canReorder: marked.count > 1 && !editMode.isEditing) }
+                    .onMove { model.moveBookmarks($0, $1, visible: marked.map(\.path)) }
                 if marked.isEmpty { nothing }
             } else {
                 rows(pinnedFirst(sorted(inside(current, listed))))
@@ -1211,7 +1197,7 @@ struct LibraryScreen: View, Equatable {
         Text("No notes").font(.system(size: 15 * unit)).foregroundStyle(Color(Theme.listCaption))
             .padding(.vertical, 18).listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
-    private func row(_ note: VaultNote) -> some View {
+    private func row(_ note: VaultNote, canReorder: Bool = false) -> some View {
         let marked = model.bookmarks.contains(note.path), pin = pinned.contains(note.id.uuidString)
         let summary = model.summary(note), preview = prefs.previewLines > 0 ? summary.preview : ""
         let date = prefs.dates ? note.modified.map { NoteNaming.when($0) } : nil
@@ -1224,6 +1210,9 @@ struct LibraryScreen: View, Equatable {
             .contextMenu {
                 Button { togglePin(note) } label: { Label(pin ? "Unpin" : "Pin", systemImage: pin ? "pin.slash" : "pin") }
                 Button { model.bookmark(note) } label: { Label(marked ? "Remove bookmark" : "Add bookmark", systemImage: marked ? "bookmark.slash" : "bookmark") }
+                if canReorder {
+                    Button(action: toggleEditing) { Label("Reorder bookmarks", systemImage: "line.3.horizontal") }
+                }
                 Button { move(note) } label: { Label("Move", systemImage: "folder") }
                 Button { rename(note) } label: { Label("File name", systemImage: "pencil") }
                 Button(role: .destructive) { delete(note) } label: { Label("Delete", systemImage: "trash") }
@@ -1267,17 +1256,23 @@ struct LibraryScreen: View, Equatable {
     }
 
     private var footer: some View {
-        HStack(spacing: 7) {
-            action("Settings", "gearshape", openSettings)
-            action("Live pins", "pin", openPins).disabled(!hasPins)
-            if let problem = model.syncProblem {
-                Button { model.error = problem } label: {
-                    Image(systemName: "exclamationmark.icloud").frame(width: 42, height: 42)
-                        .background(Color(Theme.listControl), in: RoundedRectangle(cornerRadius: 11))
+        Group {
+            if editMode.isEditing {
+                action("Done", "checkmark", main: true, toggleEditing)
+            } else {
+                HStack(spacing: 7) {
+                    action("Settings", "gearshape", openSettings)
+                    action("Live pins", "pin", openPins).disabled(!hasPins)
+                    if let problem = model.syncProblem {
+                        Button { model.error = problem } label: {
+                            Image(systemName: "exclamationmark.icloud").frame(width: 42, height: 42)
+                                .background(Color(Theme.listControl), in: RoundedRectangle(cornerRadius: 11))
+                        }
+                        .buttonStyle(.plain).foregroundStyle(Color(Theme.listPin)).accessibilityLabel("Sync problem")
+                    }
+                    action("New note", "square.and.pencil", main: true, newNote)
                 }
-                .buttonStyle(.plain).foregroundStyle(Color(Theme.listPin)).accessibilityLabel("Sync problem")
             }
-            action("New note", "square.and.pencil", main: true, newNote)
         }
         .padding(.horizontal, 10).padding(.top, 9).padding(.bottom, 4)
     }
