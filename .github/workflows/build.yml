@@ -19,7 +19,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-${{ inputs.app }}${{ inputs.only && '-quick' || '' }}
@@ -27,8 +27,8 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/notts-validation' && inputs.app == 'notts' && inputs.validate_only)
-    runs-on: macos-15
+    if: github.ref == 'refs/heads/notts-title-alignment' && inputs.app == 'notts' && inputs.validate_only && inputs.only == 'testArabicTitleLinesUpWithEnglish'
+    runs-on: xcode-27
     timeout-minutes: 50
     env:
       APP_SLUG: ${{ inputs.app }}
@@ -46,9 +46,9 @@ jobs:
             for t in $ONLY_TESTS; do
               grep -q "func $t()" .github/ci/NottsUITests.swift || { echo "No such test: $t"; exit 1; }
             done
-            exit 0
           fi
           d="apps/$APP_SLUG"
+          xcodebuild -version
           if [[ "$APP_SLUG" == notts ]]; then
             python3 "$d/test-fixture.py"
             xcrun swiftc -O -parse-as-library "$d/Markdown.swift" "$d/MarkdownTests.swift" -o "$RUNNER_TEMP/notts-markdown-tests"
@@ -67,29 +67,34 @@ jobs:
         if: ${{ inputs.app == 'notts' && inputs.validate_only }}
         run: |
           project=$(python3 .github/ci/notts-ui-project.py "$RUNNER_TEMP/notts-ui")
-          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=[d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"].startswith("iPhone")]; print(devices[0]["udid"])')
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [(runtime, d) for runtime, group in reversed(list(devices.items())) if runtime.rsplit(".", 1)[-1].startswith("iOS-27") for d in group if d["name"].startswith("iPhone")]
+          if not phones: sys.exit("No available iOS 27 iPhone simulator")
+          runtime, phone = next((p for p in phones if p[1]["name"] == "iPhone 17 Pro"), phones[0])
+          print("Simulator:", runtime, phone["name"], file=sys.stderr)
+          print(phone["udid"])
+          ')
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
-          mkdir -p /tmp/notts-shots
+          mkdir -p "$RUNNER_TEMP/notts-evidence"
           xcrun simctl boot "$device" || true
           xcrun simctl bootstatus "$device" -b >/dev/null
-          xcrun simctl io "$device" recordVideo --codec=h264 --force /tmp/notts-shots/run.mp4 & video=$!
           only=(); for t in $ONLY_TESTS; do only+=("-only-testing:NottsUITests/NottsUITests/$t"); done
           status=0
           xcodebuild test -quiet -project "$project" -scheme Notts -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/notts.xcresult" "${only[@]}" || status=$?
-          kill -INT "$video"; wait "$video" || true
+          if [[ -d "$RUNNER_TEMP/notts.xcresult" ]]; then
+            xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/notts.xcresult" | tee "$RUNNER_TEMP/notts-evidence/summary.json"
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/notts.xcresult" --output-path "$RUNNER_TEMP/notts-evidence/attachments"
+          fi
+          if [[ "$status" == 0 ]]; then
+            python3 -c 'import json,sys; summary=json.load(open(sys.argv[1])); assert summary["passedTests"] == 1 and summary["failedTests"] == 0, summary' "$RUNNER_TEMP/notts-evidence/summary.json"
+          fi
           exit "$status"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ !cancelled() && inputs.app == 'notts' && inputs.validate_only }}
         with:
-          name: ${{ inputs.only && 'notts-quick' || 'notts-validation' }}
+          name: notts-4.93-validation
           path: |
             dist/*.ipa
-            ${{ runner.temp }}/notts.xcresult
-            /tmp/notts-shots
-      - name: Publish the unsigned app
-        if: ${{ !inputs.validate_only }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "apps/$APP_SLUG/app.json")
-          gh release create "$APP_SLUG-$version" dist/*.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$APP_SLUG $version" --notes 'Unsigned app. Sign it before installing.'
+            ${{ runner.temp }}/notts-evidence
