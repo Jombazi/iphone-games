@@ -1240,7 +1240,7 @@ struct LibraryScreen: View, Equatable {
             VStack(spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(title).font(.system(size: (tiles ? 15 : 16) * unit, weight: .semibold)).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: side(title))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if let date { Text(date).font(.system(size: 13 * unit)).foregroundStyle(Color(Theme.listCaption)).fixedSize() }
                 }
                 if !preview.isEmpty {
@@ -1261,7 +1261,7 @@ struct LibraryScreen: View, Equatable {
         }
         .contentShape(Rectangle())
     }
-    /// Arabic and Hebrew lines start at the right.
+    /// Arabic and Hebrew previews start at the right.
     private func side(_ text: String) -> Alignment {
         Pin.readsFromRight(text) == true ? .trailing : .leading
     }

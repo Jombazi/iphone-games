@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class NottsUITests: XCTestCase {
     @MainActor func testSwipePreservesDraftAndOpensReadableLibrary() throws {
@@ -1038,6 +1039,64 @@ final class NottsUITests: XCTestCase {
         XCTAssertFalse(library.exists)
         XCTAssertEqual(editor.value as? String, "Travel notes")
     }
+    @MainActor func testArabicTitleLinesUpWithEnglish() throws {
+        let (app, _) = try launchOnServer(["Travel.md": "Travel", "رحلة.md": "رحلة"])
+        app.buttons["library.open"].tap()
+        func note(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", title, title + ",")).firstMatch
+        }
+        let english = note("Travel"), arabic = note("رحلة")
+
+        func check(_ layout: String) throws {
+            XCTAssertTrue(english.waitForExistence(timeout: 10))
+            XCTAssertTrue(arabic.waitForExistence(timeout: 10))
+            let screenshot = XCUIScreen.main.screenshot()
+            let evidence = XCTAttachment(screenshot: screenshot)
+            evidence.name = layout + "-title-alignment"; evidence.lifetime = .keepAlways
+            add(evidence)
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            let scale = CGFloat(image.width) / app.frame.width
+
+            func titleX(_ row: XCUIElement) throws -> CGFloat {
+                // No preview or icons in these rows. Date text is dimmer than the title.
+                let frame = row.frame
+                let bounds = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: min(30, frame.height))
+                let crop = try XCTUnwrap(image.cropping(to: bounds.applying(CGAffineTransform(scaleX: scale, y: scale)).integral))
+                let stride = crop.width * 4
+                var pixels = [UInt8](repeating: 0, count: stride * crop.height)
+                let left = pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Int? in
+                    guard let context = CGContext(data: bytes.baseAddress, width: crop.width, height: crop.height,
+                                                  bitsPerComponent: 8, bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return nil }
+                    context.draw(crop, in: CGRect(x: 0, y: 0, width: CGFloat(crop.width), height: CGFloat(crop.height)))
+                    for x in 0..<crop.width {
+                        for y in 0..<crop.height {
+                            let i = y * stride + x * 4
+                            if bytes[i] > 210 && bytes[i + 1] > 210 && bytes[i + 2] > 210 { return x }
+                        }
+                    }
+                    return nil
+                }
+                return frame.minX + CGFloat(try XCTUnwrap(left, "No title pixels in \(layout): \(row.label)")) / scale
+            }
+
+            let arabicX = try titleX(arabic), englishX = try titleX(english)
+            XCTAssertEqual(arabicX, englishX, accuracy: 8, "\(layout): Arabic and English titles must share the left edge")
+        }
+
+        try check("tiles")
+        touch(app.buttons["Settings"].firstMatch)
+        let notesSettings = app.buttons["settings.Notes list"], layout = app.buttons["settings.layout"].firstMatch
+        XCTAssertTrue(notesSettings.waitForExistence(timeout: 5)); notesSettings.tap()
+        XCTAssertTrue(layout.waitForExistence(timeout: 5)); layout.tap()
+        let bar = app.buttons["Bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5)); bar.tap()
+        app.navigationBars["Notes list"].buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Folders"].waitForNonExistence(timeout: 5))
+        try check("bar")
+    }
+
     /// Both list layouts show the notes with and without an open folder, keep the folders on top, and switch in Settings.
     @MainActor func testTilesAndBarLayouts() throws {
         var files = ["Loose.md": "Loose\nIn no folder", ".notts/bookmarks.json": "{\"version\": 1, \"bookmarks\": [\"Travel/Paris.md\", \"Work/Launch.md\"]}",
