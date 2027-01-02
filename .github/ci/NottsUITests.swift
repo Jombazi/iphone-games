@@ -296,6 +296,16 @@ final class NottsUITests: XCTestCase {
     @MainActor private func tapBelowText(_ editor: XCUIElement) { editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap() }
     /// A real touch at the button's position: XCTest calls some toolbar items "not hittable" and refuses element taps.
     @MainActor private func touch(_ element: XCUIElement) { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+
+    @MainActor private func backToSettings(_ app: XCUIApplication, from page: String, line: UInt = #line) {
+        // iOS 27.1 can put Back in a floating toolbar, outside the navigation bar.
+        let toolbarBack = app.descendants(matching: .any).matching(identifier: "BackButton").firstMatch
+        let navigationBack = app.navigationBars[page].buttons.matching(NSPredicate(format: "label != %@", "Done")).firstMatch
+        let back = toolbarBack.exists && !toolbarBack.frame.isEmpty ? toolbarBack : navigationBack
+        guard back.exists && !back.frame.isEmpty else { return XCTFail("No Back control on \(page)", line: line) }
+        touch(back)
+        XCTAssertTrue(app.buttons["settings.Editor"].waitForExistence(timeout: 5), page, line: line)
+    }
     @MainActor private func dismissNotes(_ app: XCUIApplication) {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.5)).tap()
     }
@@ -331,7 +341,7 @@ final class NottsUITests: XCTestCase {
                 for _ in 0..<5 where !control.exists { app.swipeUp() }
                 XCTAssertTrue(control.exists, name + ": " + control.description)
             }
-            app.navigationBars[name].buttons.element(boundBy: 0).tap()
+            backToSettings(app, from: name)
             XCTAssertTrue(settings.waitForExistence(timeout: 5), name)
         }
         page("Vault", [app.textFields["Address"], app.switches["Pull down to sync"], app.switches["Use mobile data"], app.buttons["Sync now"]])
@@ -384,7 +394,7 @@ final class NottsUITests: XCTestCase {
             app.buttons[name].tap()
             XCTAssertTrue(app.buttons[name].waitForNonExistence(timeout: 5), name)
         }
-        app.navigationBars["Keyboard bar"].buttons.element(boundBy: 0).tap()
+        backToSettings(app, from: "Keyboard bar")
         app.buttons["settings.Editor"].tap()
         XCTAssertTrue(app.sliders["Text size"].waitForExistence(timeout: 5))
         app.sliders["Text size"].adjust(toNormalizedSliderPosition: 0.7)
@@ -1280,6 +1290,12 @@ final class NottsUITests: XCTestCase {
         }
 
         XCTAssertTrue(zulu.waitForExistence(timeout: 20))
+        // Notes and bookmarks sync separately. Wait for Zulu to appear in the
+        // actual Bookmarks view before checking its position among all notes.
+        touch(marks)
+        XCTAssertTrue(zulu.waitForExistence(timeout: 20))
+        XCTAssertFalse(alpha.exists)
+        touch(app.buttons["Folders"].firstMatch)
         check(true, "tiles")
         settings(); touch(bookmarksFirst); leaveSettings()
         check(false, "tiles")
