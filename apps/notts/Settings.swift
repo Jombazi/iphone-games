@@ -48,12 +48,10 @@ struct Prefs: DynamicProperty {
 
     @AppStorage("listLayout") var layout = Layout.tiles
     @AppStorage("listSort") var sort = Sort.edited
-    @AppStorage("listFolders") var folders = true
     @AppStorage("listPreviewLines") var previewLines = 1
     @AppStorage("listDates") var dates = true
     @AppStorage("listReversed") var reversed = false
-    @AppStorage("listFavorites") var bookmarks = true
-    @AppStorage("listHidden") var hiddenFolders = ""          // one per line
+    @AppStorage("listFavorites") var bookmarksFirst = true
 
     @AppStorage("photoSize") var photoSize = PhotoSize.original
 
@@ -61,20 +59,6 @@ struct Prefs: DynamicProperty {
     @AppStorage("syncCellular") var cellular = true
     @AppStorage("syncPull") var pullToSync = true
 
-    var hidden: Set<String> { Set(hiddenFolders.components(separatedBy: "\n").filter { !$0.isEmpty }) }
-    /// Without the notes in folders that are turned off, or in folders inside those.
-    func listed(_ notes: [VaultNote]) -> [VaultNote] {
-        let hidden = hidden
-        guard !hidden.isEmpty else { return notes }
-        return notes.filter { note in
-            var folder = NoteNaming.folder(note.path)
-            while !folder.isEmpty {
-                if hidden.contains(folder) { return false }
-                folder = NoteNaming.folder(folder)
-            }
-            return true
-        }
-    }
     /// Every choice on the settings pages, without the vault's address and login.
     static func reset() {
         let kinds = ["editor", "typing", "list", "card", "sync", "photo"], names = ["startWith", "idleSeconds", "newNoteFolder", "newNoteKeyboard", "confirmDelete"]
@@ -118,7 +102,6 @@ extension View {
 
 struct SettingsScreen: View {
     @EnvironmentObject var model: NotesModel
-    @State private var resetting = false
 
     var body: some View {
         NavigationStack {
@@ -136,15 +119,17 @@ struct SettingsScreen: View {
                     link("Notes list", "list.bullet") { ListSettings() }
                     link("Live card", "pin") { SettingsPage(title: "Live card") { LiveCardSettings() } }
                 }
-                Section { Button("Reset settings", role: .destructive) { resetting = true } }
+                if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+                    Section {
+                        Text("Version \(version)")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("settings.version")
+                    }
+                }
             }
         }
         .tint(Color(Theme.tint))
         .task { await model.loadFolders() }
-        .alert("Reset settings?", isPresented: $resetting) {
-            Button("Reset", role: .destructive) { Prefs.reset(); LiveBridge.restyle() }
-            Button("Cancel", role: .cancel) { }
-        }
         .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("OK") { model.error = nil } } message: { Text(model.error ?? "") }
     }
     private func link<Page: View>(_ title: String, _ icon: String, @ViewBuilder _ page: @escaping () -> Page) -> some View {
@@ -370,7 +355,6 @@ private struct NewNoteSettings: View {
 }
 
 private struct ListSettings: View {
-    @EnvironmentObject private var model: NotesModel
     private var prefs = Prefs()
     var body: some View {
         SettingsPage(title: "Notes list") {
@@ -381,8 +365,7 @@ private struct ListSettings: View {
                     Text("Title").tag(Prefs.Sort.title)
                 }
                 Toggle("Reverse order", isOn: prefs.$reversed)
-                Toggle("Group by folder", isOn: prefs.$folders)
-                Toggle("Bookmarks at the top", isOn: prefs.$bookmarks)
+                Toggle("Bookmarks at the top", isOn: prefs.$bookmarksFirst)
             }
             Section {
                 Picker("Preview", selection: prefs.$previewLines) {
@@ -393,15 +376,6 @@ private struct ListSettings: View {
                 }
                 Toggle("Dates", isOn: prefs.$dates)
                 Toggle("Confirm before deleting", isOn: prefs.$confirmDelete)
-            }
-            if !model.folders.isEmpty {
-                Section("Folders") {
-                    ForEach(model.folders, id: \.self) { folder in
-                        Toggle(folder, isOn: Binding(get: { !prefs.hidden.contains(folder) }, set: { show in
-                            prefs.hiddenFolders = (show ? prefs.hidden.subtracting([folder]) : prefs.hidden.union([folder])).sorted().joined(separator: "\n")
-                        }))
-                    }
-                }
             }
         }
     }

@@ -339,9 +339,15 @@ final class NottsUITests: XCTestCase {
         page("Typing", [app.switches["Auto-correction"], app.switches["Predictive text"], app.switches["Hide keyboard when scrolling"]])
         page("Keyboard bar", [app.buttons["Add Italic"], app.buttons["Add Hide keyboard"]])
         page("New notes", [app.switches["Keyboard on new notes"]])
-        page("Notes list", [app.switches["Bookmarks at the top"], app.switches["Group by folder"], app.switches["Reverse order"], app.switches["Confirm before deleting"]])
+        page("Notes list", [app.switches["Bookmarks at the top"], app.switches["Reverse order"], app.switches["Confirm before deleting"]])
         page("Live card", [app.buttons["Larger text"], app.segmentedControls.buttons["Center"]])
         XCTAssertFalse(app.staticTexts["Theme"].exists)
+        let version = app.staticTexts["settings.version"]
+        for _ in 0..<3 where !version.isHittable { app.swipeUp() }
+        XCTAssertTrue(version.isHittable)
+        XCTAssertNotNil(version.label.range(of: #"^Version [0-9]+\.[0-9]+(\.[0-9]+)?$"#, options: .regularExpression))
+        XCTAssertFalse(app.buttons["Reset settings"].exists)
+        shot("settings-version")
         settings.buttons["Done"].tap()
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.exists)
@@ -351,8 +357,8 @@ final class NottsUITests: XCTestCase {
         editor.typeText("!")
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
     }
-    /// Choices reach the editor at once, and Reset undoes them.
-    @MainActor func testSettingsTakeEffectAndReset() throws {
+    /// Choices reach the editor at once and survive reopening Settings.
+    @MainActor func testSettingsTakeEffect() throws {
         let (app, editor) = launch(typing: "Travel notes\nBring a map")
         func settings() {
             app.buttons["library.open"].tap()
@@ -390,13 +396,9 @@ final class NottsUITests: XCTestCase {
         touch(app.buttons["notts.editor.hide"])
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         settings()
-        for _ in 0..<3 where !app.buttons["Reset settings"].isHittable { app.swipeUp() }
-        app.buttons["Reset settings"].tap()
-        XCTAssertTrue(app.alerts["Reset settings?"].waitForExistence(timeout: 5))
-        app.alerts["Reset settings?"].buttons["Reset"].tap()
         app.navigationBars["Settings"].buttons["Done"].tap()
         type()
-        XCTAssertFalse(italic.exists)
+        XCTAssertTrue(italic.exists)
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map")
     }
     /// Notes from Obsidian and Joplin: the title is the first line, and no Markdown or properties show anywhere.
@@ -1246,6 +1248,60 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(unpin.waitForExistence(timeout: 5)); unpin.tap()
         XCTAssertFalse(app.alerts["Error"].exists)
     }
+    @MainActor func testBookmarksFirstWithoutHidingFolders() throws {
+        let files = ["Work/Alpha.md": "Alpha", "Work/Zulu.md": "Zulu", "Travel/Beta.md": "Beta",
+                     ".notts/bookmarks.json": "{\"version\":1,\"bookmarks\":[\"Work/Zulu.md\"]}"]
+        let (app, _) = try launchOnServer(files, ["-listSort", "title", "-listFolders", "NO", "-listHidden", "Travel"])
+        app.buttons["library.open"].tap()
+        let alpha = row(app, "Alpha"), zulu = row(app, "Zulu")
+        let work = app.buttons["Work"].firstMatch, travel = app.buttons["Travel"].firstMatch
+        let marks = app.buttons["Bookmarks"].firstMatch
+        let listSettings = app.navigationBars["Notes list"]
+        let bookmarksFirst = app.switches["Bookmarks at the top"]
+
+        func settings() {
+            touch(app.buttons["Settings"].firstMatch)
+            let page = app.buttons["settings.Notes list"]
+            XCTAssertTrue(page.waitForExistence(timeout: 5)); page.tap()
+            XCTAssertTrue(bookmarksFirst.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.switches["Group by folder"].exists)
+            XCTAssertFalse(app.switches["Travel"].exists)
+        }
+        func leaveSettings() { listSettings.buttons["Done"].tap() }
+        func check(_ on: Bool, _ layout: String) {
+            XCTAssertTrue(alpha.waitForExistence(timeout: 8), layout)
+            XCTAssertTrue(zulu.isHittable, layout)
+            XCTAssertTrue(work.isHittable && travel.isHittable && marks.isHittable, layout)
+            XCTAssertFalse(app.buttons[".notts"].exists, layout)
+            XCTAssertEqual(row(app, "Beta").exists, !work.isSelected, layout)
+            if on { XCTAssertLessThan(zulu.frame.minY, alpha.frame.minY, layout) }
+            else { XCTAssertLessThan(alpha.frame.minY, zulu.frame.minY, layout) }
+            shot(layout + (on ? "-bookmarks-first" : "-normal-sort"))
+        }
+
+        XCTAssertTrue(zulu.waitForExistence(timeout: 20))
+        check(true, "tiles")
+        settings(); touch(bookmarksFirst); leaveSettings()
+        check(false, "tiles")
+        touch(marks)
+        XCTAssertTrue(alpha.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(zulu.isHittable && work.isHittable && travel.isHittable)
+        touch(work)
+        check(false, "tiles-folder")
+
+        settings()
+        let layout = app.buttons["settings.layout"].firstMatch
+        XCTAssertTrue(layout.waitForExistence(timeout: 5)); layout.tap()
+        let bar = app.buttons["Bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5)); bar.tap()
+        leaveSettings()
+        check(false, "bar-folder")
+        settings(); touch(bookmarksFirst); leaveSettings()
+        check(true, "bar-folder")
+        touch(work)
+        check(true, "bar")
+    }
+
     /// More folders than fit in Bar: the row scrolls sideways and the list stays open.
     @MainActor func testManyFoldersInBarScroll() throws {
         var files: [String: String] = [:]
