@@ -8,7 +8,7 @@ on:
         description: App to build
         type: choice
         required: true
-        options: [tap, four-in-a-row, minesweeper, sudoku, apptones, livepin, peel, notts]
+        options: [tap, four-in-a-row, minesweeper, sudoku, apptones, livepin, peel, notts, sounds]
       validate_only:
         description: Test Notts without publishing a release
         type: boolean
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/notts-validation' && inputs.app == 'notts' && inputs.validate_only)
+    if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/notts-validation' && inputs.app == 'notts' && inputs.validate_only) || (github.ref == 'refs/heads/sounds' && inputs.app == 'sounds' && inputs.validate_only)
     runs-on: macos-15
     timeout-minutes: 50
     env:
@@ -63,6 +63,25 @@ jobs:
             "$RUNNER_TEMP/tests"
           fi
           bash scripts/build.sh unsigned "$APP_SLUG"
+      - name: Make the Sounds files in the iPhone simulator
+        if: ${{ inputs.app == 'sounds' }}
+        run: |
+          bash .github/ci/sim_screenshots.sh sounds shots "start|"
+          sleep 5
+          xcrun simctl io booted screenshot shots/later.png >/dev/null
+          data=$(xcrun simctl get_app_container booted com.jombazi.soundtest data)
+          mkdir -p shots/Sounds
+          cp "$data"/Library/Sounds/*.caf shots/Sounds/
+          xcrun simctl spawn booted sw_vers || true
+          for f in shots/Sounds/*.caf; do echo "== $f"; afinfo "$f" | grep -E 'Data format|estimated duration'; done
+          [[ $(ls shots/Sounds/*.caf | wc -l) -eq 8 ]] || { echo 'Expected 8 sounds'; exit 1; }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: ${{ !cancelled() && inputs.app == 'sounds' }}
+        with:
+          name: sounds
+          path: |
+            dist/*.ipa
+            shots
       - name: Exercise Notts in the iPhone simulator
         if: ${{ inputs.app == 'notts' && inputs.validate_only }}
         run: |
