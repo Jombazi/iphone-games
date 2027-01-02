@@ -1280,12 +1280,18 @@ final class NottsUITests: XCTestCase {
         func leaveSettings() { listSettings.buttons["Done"].tap() }
         func check(_ on: Bool, _ layout: String) {
             XCTAssertTrue(alpha.waitForExistence(timeout: 8), layout)
+            // The old row frames can outlive a tab change or a sort animation.
+            // Wait for the real, visible order; a wrong order still fails.
+            let first = on ? zulu : alpha, second = on ? alpha : zulu
+            let order = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                first.isHittable && second.isHittable && first.frame.minY < second.frame.minY
+            }, object: nil)
+            wait(for: [order], timeout: 8)
             XCTAssertTrue(zulu.isHittable, layout)
             XCTAssertTrue(work.isHittable && travel.isHittable && marks.isHittable, layout)
             XCTAssertFalse(app.buttons[".notts"].exists, layout)
             XCTAssertEqual(row(app, "Beta").exists, !work.isSelected, layout)
-            if on { XCTAssertLessThan(zulu.frame.minY, alpha.frame.minY, layout) }
-            else { XCTAssertLessThan(alpha.frame.minY, zulu.frame.minY, layout) }
+            XCTAssertLessThan(first.frame.minY, second.frame.minY, layout)
             shot(layout + (on ? "-bookmarks-first" : "-normal-sort"))
         }
 
