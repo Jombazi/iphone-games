@@ -364,6 +364,7 @@ private struct ListSettings: View {
                     Text("Last edited").tag(Prefs.Sort.edited)
                     Text("Title").tag(Prefs.Sort.title)
                 }
+                .accessibilityIdentifier("settings.listSort")
                 Toggle("Reverse order", isOn: prefs.$reversed)
                 Toggle("Bookmarks at the top", isOn: prefs.$bookmarksFirst)
             }

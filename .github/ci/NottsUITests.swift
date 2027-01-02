@@ -1261,7 +1261,7 @@ final class NottsUITests: XCTestCase {
     @MainActor func testBookmarksFirstWithoutHidingFolders() throws {
         let files = ["Work/Alpha.md": "Alpha", "Work/Zulu.md": "Zulu", "Travel/Beta.md": "Beta",
                      ".notts/bookmarks.json": "{\"version\":1,\"bookmarks\":[\"Work/Zulu.md\"]}"]
-        let (app, _) = try launchOnServer(files, ["-listSort", "title", "-listFolders", "NO", "-listHidden", "Travel"])
+        let (app, _) = try launchOnServer(files, ["-listFolders", "NO", "-listHidden", "Travel"])
         app.buttons["library.open"].tap()
         let alpha = row(app, "Alpha"), zulu = row(app, "Zulu")
         let work = app.buttons["Work"].firstMatch, travel = app.buttons["Travel"].firstMatch
@@ -1278,6 +1278,11 @@ final class NottsUITests: XCTestCase {
             XCTAssertFalse(app.switches["Travel"].exists)
         }
         func leaveSettings() { listSettings.buttons["Done"].tap() }
+        func setBookmarksFirst(_ on: Bool) {
+            if (bookmarksFirst.value as? String == "1") != on { bookmarksFirst.tap() }
+            XCTAssertEqual(bookmarksFirst.value as? String, on ? "1" : "0")
+            shot(on ? "settings-bookmarks-on" : "settings-bookmarks-off")
+        }
         func check(_ on: Bool, _ layout: String) {
             XCTAssertTrue(alpha.waitForExistence(timeout: 8), layout)
             // The old row frames can outlive a tab change or a sort animation.
@@ -1286,7 +1291,7 @@ final class NottsUITests: XCTestCase {
             let order = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 first.isHittable && second.isHittable && first.frame.minY < second.frame.minY
             }, object: nil)
-            wait(for: [order], timeout: 8)
+            XCTAssertEqual(XCTWaiter.wait(for: [order], timeout: 8), .completed, layout + " did not settle into the expected order")
             XCTAssertTrue(zulu.isHittable, layout)
             XCTAssertTrue(work.isHittable && travel.isHittable && marks.isHittable, layout)
             XCTAssertFalse(app.buttons[".notts"].exists, layout)
@@ -1302,8 +1307,15 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(zulu.waitForExistence(timeout: 20))
         XCTAssertFalse(alpha.exists)
         touch(app.buttons["Folders"].firstMatch)
+        settings()
+        let sort = app.descendants(matching: .any).matching(identifier: "settings.listSort").firstMatch
+        XCTAssertTrue(sort.waitForExistence(timeout: 5)); touch(sort)
+        let titleOption = app.buttons["Title"].firstMatch
+        XCTAssertTrue(titleOption.waitForExistence(timeout: 5)); touch(titleOption)
+        setBookmarksFirst(true)
+        leaveSettings()
         check(true, "tiles")
-        settings(); touch(bookmarksFirst); leaveSettings()
+        settings(); setBookmarksFirst(false); leaveSettings()
         check(false, "tiles")
         touch(marks)
         XCTAssertTrue(alpha.waitForNonExistence(timeout: 5))
@@ -1318,7 +1330,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(bar.waitForExistence(timeout: 5)); bar.tap()
         leaveSettings()
         check(false, "bar-folder")
-        settings(); touch(bookmarksFirst); leaveSettings()
+        settings(); setBookmarksFirst(true); leaveSettings()
         check(true, "bar-folder")
         touch(work)
         check(true, "bar")
