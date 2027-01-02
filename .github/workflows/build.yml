@@ -67,15 +67,17 @@ jobs:
         if: ${{ inputs.app == 'notts' && inputs.validate_only }}
         run: |
           project=$(python3 .github/ci/notts-ui-project.py "$RUNNER_TEMP/notts-ui")
+          export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version
           device=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
           devices = json.load(sys.stdin)["devices"]
-          phones = [(runtime, d) for runtime, group in reversed(list(devices.items())) if runtime.rsplit(".", 1)[-1].startswith("iOS-27") for d in group if d["name"].startswith("iPhone")]
-          if not phones: sys.exit("No available iOS 27 iPhone simulator")
-          runtime, phone = next((p for p in phones if p[1]["name"] == "iPhone 17 Pro"), phones[0])
-          print("Simulator:", runtime, phone["name"], file=sys.stderr)
+          group = devices.get("com.apple.CoreSimulator.SimRuntime.iOS-27-2", [])
+          phone = next((d for d in group if d["name"] == "iPhone 18 Pro" and d.get("isAvailable")), None)
+          if phone is None: sys.exit("No available preinstalled iPhone 18 Pro simulator on iOS 27.2")
           print(phone["udid"])
           ')
+          printf 'Simulator: iPhone 18 Pro, iOS 27.2 (%s)\n' "$device"
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
           mkdir -p "$RUNNER_TEMP/notts-evidence"
           xcrun simctl boot "$device" || true
