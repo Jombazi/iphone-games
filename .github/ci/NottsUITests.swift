@@ -1279,8 +1279,15 @@ final class NottsUITests: XCTestCase {
         }
         func leaveSettings() { listSettings.buttons["Done"].tap() }
         func setBookmarksFirst(_ on: Bool) {
-            if (bookmarksFirst.value as? String == "1") != on { bookmarksFirst.tap() }
-            XCTAssertEqual(bookmarksFirst.value as? String, on ? "1" : "0")
+            let value = on ? "1" : "0"
+            if bookmarksFirst.value as? String != value {
+                // XCTest exposes the full row as a switch, but a center tap
+                // misses the actual control at the trailing end of the row.
+                bookmarksFirst.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+                let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: bookmarksFirst)
+                XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, "Bookmark switch did not turn \(on ? "on" : "off")")
+            }
+            XCTAssertEqual(bookmarksFirst.value as? String, value)
             shot(on ? "settings-bookmarks-on" : "settings-bookmarks-off")
         }
         func check(_ on: Bool, _ layout: String) {
