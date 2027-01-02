@@ -28,7 +28,7 @@ manifest = json.loads((root/'apps/notts/app.json').read_text())
 plist = out/'Info.plist'
 plist.write_bytes(plistlib.dumps({
     'CFBundleIdentifier':'$(PRODUCT_BUNDLE_IDENTIFIER)', 'CFBundleExecutable':'$(EXECUTABLE_NAME)',
-    'CFBundleName':'$(PRODUCT_NAME)', 'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':'1.0',
+    'CFBundleName':'$(PRODUCT_NAME)', 'CFBundlePackageType':'APPL', 'CFBundleShortVersionString':manifest['version'],
     'CFBundleVersion':'1', 'UILaunchScreen':{}, 'NSSupportsLiveActivities':True, 'CFBundleURLTypes':[{'CFBundleURLName':manifest['bundle_id'], 'CFBundleURLSchemes':manifest['url_schemes']}], 'UIUserInterfaceStyle':manifest['interface_style'], 'NSCameraUsageDescription':manifest['camera_usage']
 }))
 names = ['App','Shared','Vault','Live','NoteNaming','Markdown','RichText','Editor','Panels','Theme','EditorStyle','Settings','Attachment']

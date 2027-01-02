@@ -296,6 +296,16 @@ final class NottsUITests: XCTestCase {
     @MainActor private func tapBelowText(_ editor: XCUIElement) { editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap() }
     /// A real touch at the button's position: XCTest calls some toolbar items "not hittable" and refuses element taps.
     @MainActor private func touch(_ element: XCUIElement) { element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+
+    @MainActor private func backToSettings(_ app: XCUIApplication, from page: String, line: UInt = #line) {
+        // iOS 27.1 can put Back in a floating toolbar, outside the navigation bar.
+        let toolbarBack = app.descendants(matching: .any).matching(identifier: "BackButton").firstMatch
+        let navigationBack = app.navigationBars[page].buttons.matching(NSPredicate(format: "label != %@", "Done")).firstMatch
+        let back = toolbarBack.exists && !toolbarBack.frame.isEmpty ? toolbarBack : navigationBack
+        guard back.exists && !back.frame.isEmpty else { return XCTFail("No Back control on \(page)", line: line) }
+        touch(back)
+        XCTAssertTrue(app.buttons["settings.Editor"].waitForExistence(timeout: 5), page, line: line)
+    }
     @MainActor private func dismissNotes(_ app: XCUIApplication) {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.5)).tap()
     }
@@ -331,7 +341,7 @@ final class NottsUITests: XCTestCase {
                 for _ in 0..<5 where !control.exists { app.swipeUp() }
                 XCTAssertTrue(control.exists, name + ": " + control.description)
             }
-            app.navigationBars[name].buttons.element(boundBy: 0).tap()
+            backToSettings(app, from: name)
             XCTAssertTrue(settings.waitForExistence(timeout: 5), name)
         }
         page("Vault", [app.textFields["Address"], app.switches["Pull down to sync"], app.switches["Use mobile data"], app.buttons["Sync now"]])
@@ -339,9 +349,15 @@ final class NottsUITests: XCTestCase {
         page("Typing", [app.switches["Auto-correction"], app.switches["Predictive text"], app.switches["Hide keyboard when scrolling"]])
         page("Keyboard bar", [app.buttons["Add Italic"], app.buttons["Add Hide keyboard"]])
         page("New notes", [app.switches["Keyboard on new notes"]])
-        page("Notes list", [app.switches["Bookmarks at the top"], app.switches["Group by folder"], app.switches["Reverse order"], app.switches["Confirm before deleting"]])
+        page("Notes list", [app.switches["Bookmarks at the top"], app.switches["Reverse order"], app.switches["Confirm before deleting"]])
         page("Live card", [app.buttons["Larger text"], app.segmentedControls.buttons["Center"]])
         XCTAssertFalse(app.staticTexts["Theme"].exists)
+        let version = app.staticTexts["settings.version"]
+        for _ in 0..<3 where !version.isHittable { app.swipeUp() }
+        XCTAssertTrue(version.isHittable)
+        XCTAssertNotNil(version.label.range(of: #"^Version [0-9]+\.[0-9]+(\.[0-9]+)?$"#, options: .regularExpression))
+        XCTAssertFalse(app.buttons["Reset settings"].exists)
+        shot("settings-version")
         settings.buttons["Done"].tap()
         XCTAssertTrue(library.waitForExistence(timeout: 5))
         XCTAssertFalse(app.keyboards.firstMatch.exists)
@@ -351,8 +367,8 @@ final class NottsUITests: XCTestCase {
         editor.typeText("!")
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map!")
     }
-    /// Choices reach the editor at once, and Reset undoes them.
-    @MainActor func testSettingsTakeEffectAndReset() throws {
+    /// Choices reach the editor at once and survive reopening Settings.
+    @MainActor func testSettingsTakeEffect() throws {
         let (app, editor) = launch(typing: "Travel notes\nBring a map")
         func settings() {
             app.buttons["library.open"].tap()
@@ -378,7 +394,7 @@ final class NottsUITests: XCTestCase {
             app.buttons[name].tap()
             XCTAssertTrue(app.buttons[name].waitForNonExistence(timeout: 5), name)
         }
-        app.navigationBars["Keyboard bar"].buttons.element(boundBy: 0).tap()
+        backToSettings(app, from: "Keyboard bar")
         app.buttons["settings.Editor"].tap()
         XCTAssertTrue(app.sliders["Text size"].waitForExistence(timeout: 5))
         app.sliders["Text size"].adjust(toNormalizedSliderPosition: 0.7)
@@ -390,13 +406,9 @@ final class NottsUITests: XCTestCase {
         touch(app.buttons["notts.editor.hide"])
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         settings()
-        for _ in 0..<3 where !app.buttons["Reset settings"].isHittable { app.swipeUp() }
-        app.buttons["Reset settings"].tap()
-        XCTAssertTrue(app.alerts["Reset settings?"].waitForExistence(timeout: 5))
-        app.alerts["Reset settings?"].buttons["Reset"].tap()
         app.navigationBars["Settings"].buttons["Done"].tap()
         type()
-        XCTAssertFalse(italic.exists)
+        XCTAssertTrue(italic.exists)
         XCTAssertEqual(editor.value as? String, "Travel notes\nBring a map")
     }
     /// Notes from Obsidian and Joplin: the title is the first line, and no Markdown or properties show anywhere.
@@ -1246,6 +1258,91 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(unpin.waitForExistence(timeout: 5)); unpin.tap()
         XCTAssertFalse(app.alerts["Error"].exists)
     }
+    @MainActor func testBookmarksFirstWithoutHidingFolders() throws {
+        let files = ["Work/Alpha.md": "Alpha", "Work/Zulu.md": "Zulu", "Travel/Beta.md": "Beta",
+                     ".notts/bookmarks.json": "{\"version\":1,\"bookmarks\":[\"Work/Zulu.md\"]}"]
+        let (app, _) = try launchOnServer(files, ["-listFolders", "NO", "-listHidden", "Travel"])
+        app.buttons["library.open"].tap()
+        let alpha = row(app, "Alpha"), zulu = row(app, "Zulu")
+        let work = app.buttons["Work"].firstMatch, travel = app.buttons["Travel"].firstMatch
+        let marks = app.buttons["Bookmarks"].firstMatch
+        let listSettings = app.navigationBars["Notes list"]
+        let bookmarksFirst = app.switches["Bookmarks at the top"]
+
+        func settings() {
+            touch(app.buttons["Settings"].firstMatch)
+            let page = app.buttons["settings.Notes list"]
+            XCTAssertTrue(page.waitForExistence(timeout: 5)); page.tap()
+            XCTAssertTrue(bookmarksFirst.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.switches["Group by folder"].exists)
+            XCTAssertFalse(app.switches["Travel"].exists)
+        }
+        func leaveSettings() { listSettings.buttons["Done"].tap() }
+        func setBookmarksFirst(_ on: Bool) {
+            let value = on ? "1" : "0"
+            if bookmarksFirst.value as? String != value {
+                // XCTest exposes the full row as a switch, but a center tap
+                // misses the actual control at the trailing end of the row.
+                bookmarksFirst.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+                let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: bookmarksFirst)
+                XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, "Bookmark switch did not turn \(on ? "on" : "off")")
+            }
+            XCTAssertEqual(bookmarksFirst.value as? String, value)
+            shot(on ? "settings-bookmarks-on" : "settings-bookmarks-off")
+        }
+        func check(_ on: Bool, _ layout: String) {
+            XCTAssertTrue(alpha.waitForExistence(timeout: 8), layout)
+            // The old row frames can outlive a tab change or a sort animation.
+            // Wait for the real, visible order; a wrong order still fails.
+            let first = on ? zulu : alpha, second = on ? alpha : zulu
+            let order = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                first.isHittable && second.isHittable && first.frame.minY < second.frame.minY
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [order], timeout: 8), .completed, layout + " did not settle into the expected order")
+            XCTAssertTrue(zulu.isHittable, layout)
+            XCTAssertTrue(work.isHittable && travel.isHittable && marks.isHittable, layout)
+            XCTAssertFalse(app.buttons[".notts"].exists, layout)
+            XCTAssertEqual(row(app, "Beta").exists, !work.isSelected, layout)
+            XCTAssertLessThan(first.frame.minY, second.frame.minY, layout)
+            shot(layout + (on ? "-bookmarks-first" : "-normal-sort"))
+        }
+
+        XCTAssertTrue(zulu.waitForExistence(timeout: 20))
+        // Notes and bookmarks sync separately. Wait for Zulu to appear in the
+        // actual Bookmarks view before checking its position among all notes.
+        touch(marks)
+        XCTAssertTrue(zulu.waitForExistence(timeout: 20))
+        XCTAssertFalse(alpha.exists)
+        touch(app.buttons["Folders"].firstMatch)
+        settings()
+        let sort = app.descendants(matching: .any).matching(identifier: "settings.listSort").firstMatch
+        XCTAssertTrue(sort.waitForExistence(timeout: 5)); touch(sort)
+        let titleOption = app.buttons["Title"].firstMatch
+        XCTAssertTrue(titleOption.waitForExistence(timeout: 5)); touch(titleOption)
+        setBookmarksFirst(true)
+        leaveSettings()
+        check(true, "tiles")
+        settings(); setBookmarksFirst(false); leaveSettings()
+        check(false, "tiles")
+        touch(marks)
+        XCTAssertTrue(alpha.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(zulu.isHittable && work.isHittable && travel.isHittable)
+        touch(work)
+        check(false, "tiles-folder")
+
+        settings()
+        let layout = app.buttons["settings.layout"].firstMatch
+        XCTAssertTrue(layout.waitForExistence(timeout: 5)); layout.tap()
+        let bar = app.buttons["Bar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5)); bar.tap()
+        leaveSettings()
+        check(false, "bar-folder")
+        settings(); setBookmarksFirst(true); leaveSettings()
+        check(true, "bar-folder")
+        touch(work)
+        check(true, "bar")
+    }
+
     /// More folders than fit in Bar: the row scrolls sideways and the list stays open.
     @MainActor func testManyFoldersInBarScroll() throws {
         var files: [String: String] = [:]

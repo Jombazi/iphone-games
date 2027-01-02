@@ -385,14 +385,6 @@ import Security
         let defaults = UserDefaults.standard
         defaults.set(new(Self.defaultFolder) ?? "", forKey: "newNoteFolder")
         newFolder = new(newFolder) ?? ""
-        // The list keeps closed folders with a slash in front.
-        for (key, start) in [("listHidden", "")] {
-            guard let old = defaults.string(forKey: key) else { continue }
-            let lines = old.components(separatedBy: "\n").compactMap { line in
-                line.hasPrefix(start) ? new(String(line.dropFirst(start.count))).map { start + $0 } : line
-            }
-            defaults.set(lines.joined(separator: "\n"), forKey: key)
-        }
     }
     /// Runs after every edit made so far is saved, then shows the result in the list.
     private func change(_ work: @escaping @MainActor (VaultStore) async throws -> Void) {
@@ -958,12 +950,13 @@ struct LibraryScreen: View, Equatable {
     private var bookmarks: [VaultNote] {
         model.bookmarks.compactMap { path in model.notes.first { $0.path == path } }
     }
-    private func counted(_ listed: [VaultNote]) -> [FolderCount] {
-        guard prefs.folders else { return [] }
-        let counts = Dictionary(grouping: listed) { NoteNaming.folder($0.path) }.mapValues(\.count)
+    private func counted() -> [FolderCount] {
+        let counts = Dictionary(grouping: model.notes) { NoteNaming.folder($0.path) }.mapValues(\.count)
+        let folders = model.folders.filter { !$0.split(separator: "/").contains(where: { $0.hasPrefix(".") }) }
+        let paths = Set(counts.keys).union(folders)
         // The top of the vault alone would only repeat the whole list.
-        guard counts.keys.contains(where: { !$0.isEmpty }) else { return [] }
-        return counts.keys.sorted().map { FolderCount(id: $0, count: counts[$0] ?? 0) }
+        guard paths.contains(where: { !$0.isEmpty }) else { return [] }
+        return paths.sorted().map { FolderCount(id: $0, count: counts[$0] ?? 0) }
     }
     private struct Query: Equatable { let text: String, notes: [VaultNote] }
     /// Reads every note, so it stays off the main thread.
@@ -974,7 +967,7 @@ struct LibraryScreen: View, Equatable {
         let matches = await Task.detached(priority: .userInitiated) {
             notes.filter { $0.text.localizedCaseInsensitiveContains(text) || $0.path.localizedCaseInsensitiveContains(text) }
         }.value
-        if !Task.isCancelled { found = sorted(prefs.listed(matches)) }
+        if !Task.isCancelled { found = matches }
     }
     private func sorted(_ notes: [VaultNote]) -> [VaultNote] {
         let result: [VaultNote]
@@ -989,10 +982,19 @@ struct LibraryScreen: View, Equatable {
     private func pinnedFirst(_ notes: [VaultNote]) -> [VaultNote] {
         notes.filter { pinned.contains($0.id.uuidString) } + notes.filter { !pinned.contains($0.id.uuidString) }
     }
+    /// Preserve the chosen sort within each group. Live pins still come first.
+    private func ordered(_ notes: [VaultNote]) -> [VaultNote] {
+        let marked = prefs.bookmarksFirst ? Set(model.bookmarks) : []
+        func rank(_ note: VaultNote) -> Int {
+            if pinned.contains(note.id.uuidString) { return 0 }
+            return marked.contains(note.path) ? 1 : 2
+        }
+        return sorted(notes).sorted { rank($0) < rank($1) }
+    }
 
     var body: some View {
-        let listed = prefs.listed(model.notes), groups = counted(listed)
-        let inBookmarks = showsBookmarks && prefs.bookmarks
+        let groups = counted()
+        let inBookmarks = showsBookmarks
         let current = groups.contains { $0.id == folder } ? folder : nil
         GeometryReader { area in
             VStack(spacing: 0) {
@@ -1002,7 +1004,7 @@ struct LibraryScreen: View, Equatable {
                 } else {
                     barSection(groups, current: current, inBookmarks: inBookmarks, width: area.size.width)
                 }
-                list(listed, current: current, inBookmarks: inBookmarks)
+                list(current: current, inBookmarks: inBookmarks)
                     .id(Place(folder: current, bookmarks: inBookmarks, layout: prefs.layout))
                 if !searchFocused { footer }
             }
@@ -1047,16 +1049,14 @@ struct LibraryScreen: View, Equatable {
     private func tileSection(_ groups: [FolderCount], current: String?, inBookmarks: Bool, tallest: CGFloat) -> some View {
         let height = CGFloat(groups.count) * 30.5 * unit
         return VStack(spacing: 11) {
-            if prefs.bookmarks {
-                HStack(spacing: 9) {
-                    tab(groups.isEmpty ? "All notes" : "Folders", "folder", on: !inBookmarks) { show(bookmarks: false, folder: current) }
-                    tab("Bookmarks", "bookmark", on: inBookmarks) { show(bookmarks: true, folder: current) }
-                }
-                .padding(.horizontal, 14)
+            HStack(spacing: 9) {
+                tab(groups.isEmpty ? "All notes" : "Folders", "folder", on: !inBookmarks) { show(bookmarks: false, folder: current) }
+                tab("Bookmarks", "bookmark", on: inBookmarks) { show(bookmarks: true, folder: current) }
             }
-            if !inBookmarks, !groups.isEmpty {
+            .padding(.horizontal, 14)
+            if !groups.isEmpty {
                 ScrollView {
-                    VStack(spacing: 1.5 * unit) { ForEach(groups) { tile($0, on: $0.id == current) } }
+                    VStack(spacing: 1.5 * unit) { ForEach(groups) { tile($0, on: !inBookmarks && $0.id == current) } }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: min(height, max(tallest, 61 * unit)))
@@ -1096,28 +1096,24 @@ struct LibraryScreen: View, Equatable {
 
     // MARK: Bar
 
-    @ViewBuilder private func barSection(_ groups: [FolderCount], current: String?, inBookmarks: Bool, width: CGFloat) -> some View {
-        let room = width - 28 - 8 - (prefs.bookmarks ? 82 * unit + 10 : 0)
+    private func barSection(_ groups: [FolderCount], current: String?, inBookmarks: Bool, width: CGFloat) -> some View {
+        let room = width - 28 - 8 - 82 * unit - 10
         let share = groups.isEmpty ? 0 : room / CGFloat(groups.count), fits = share >= 54 * unit
-        if prefs.bookmarks || !groups.isEmpty {
-            HStack(spacing: 10) {
-                if prefs.bookmarks { bookmarksButton(on: inBookmarks, current: current) }
-                if !groups.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 0) {
-                            ForEach(groups) { barFolder($0, on: !inBookmarks && $0.id == current, width: fits ? share : 62 * unit) }
-                        }
+        return HStack(spacing: 10) {
+            bookmarksButton(on: inBookmarks, current: current)
+            if !groups.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 0) {
+                        ForEach(groups) { barFolder($0, on: !inBookmarks && $0.id == current, width: fits ? share : 62 * unit) }
                     }
-                    .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .padding(4)
-                    .background(Color(Theme.listControl), in: RoundedRectangle(cornerRadius: 14))
                 }
+                .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .padding(4)
+                .background(Color(Theme.listControl), in: RoundedRectangle(cornerRadius: 14))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 9)
-        } else {
-            Color.clear.frame(height: 9)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 9)
     }
     private func bookmarksButton(on: Bool, current: String?) -> some View {
         Button { show(bookmarks: !on, folder: current) } label: {
@@ -1166,17 +1162,17 @@ struct LibraryScreen: View, Equatable {
 
     // MARK: Notes
 
-    private func list(_ listed: [VaultNote], current: String?, inBookmarks: Bool) -> some View {
+    private func list(current: String?, inBookmarks: Bool) -> some View {
         List {
             if !search.isEmpty {
-                rows(pinnedFirst(found))
+                rows(ordered(found))
             } else if inBookmarks {
                 let marked = pinnedFirst(bookmarks)
                 ForEach(marked) { row($0, canReorder: marked.count > 1 && !editMode.isEditing) }
                     .onMove { model.moveBookmarks($0, $1, visible: marked.map(\.path)) }
                 if marked.isEmpty { nothing }
             } else {
-                rows(pinnedFirst(sorted(inside(current, listed))), inFolder: current != nil)
+                rows(ordered(inside(current, model.notes)), inFolder: current != nil)
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden)
