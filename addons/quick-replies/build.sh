@@ -9,9 +9,11 @@ build() { # sdk target output
   local sdk; sdk=$(xcrun --sdk "$1" --show-sdk-path)
   xcrun --sdk "$1" clang -fobjc-arc -fvisibility=hidden -O2 -Wall -Werror -isysroot "$sdk" -target "$2" -c Hooks.m -o "$work/Hooks-$1.o"
   xcrun --sdk "$1" swiftc -swift-version 5 -parse-as-library -O -module-name QuickReplies -emit-library \
-    -import-objc-header Hooks.h -sdk "$sdk" -target "$2" QuickReplies.swift "$work/Hooks-$1.o" \
+    -import-objc-header Hooks.h -sdk "$sdk" -target "$2" QuickReplies.swift AlertTone.swift "$work/Hooks-$1.o" \
     -Xlinker -install_name -Xlinker @executable_path/Frameworks/QuickReplies.dylib -o "$3"
-  xcrun nm -gU "$3" | grep -q ' _hqr_anyview$' || { echo 'missing _hqr_anyview'; exit 1; }
+  for name in _hqr_anyview _hqr_prepare_tone; do
+    xcrun nm -gU "$3" | grep -q " $name\$" || { echo "missing $name"; exit 1; }
+  done
 }
 
 build iphoneos arm64-apple-ios26.0 dist/QuickReplies.dylib

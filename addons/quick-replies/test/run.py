@@ -140,4 +140,13 @@ if test.returncode and "Test Case" not in test.stdout:
     print(test.stdout[-4000:])
 subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", str(work / "result.xcresult"),
                 "--output-path", str(SHOTS)], check=False, stdout=subprocess.DEVNULL)
-sys.exit(test.returncode)
+
+# The add-on copies the system Handoff tone into the app's Library/Sounds as a PCM file.
+data = Path(simctl("get_app_container", DEVICE, "com.jombazi.quickreplies.host", "data").strip())
+tone = data / "Library/Sounds/Handoff.caf"
+info = run("afinfo", str(tone), check=False) if tone.exists() else ""
+duration = re.search(r"estimated duration: ([\d.]+)", info)
+tone_ok = re.search(r"Data format:.*('lpcm'|Int16)", info) is not None and duration is not None and 0 < float(duration.group(1)) < 30
+print(f"TONE {'ok' if tone_ok else 'FAILED'}: {tone}")
+print("\n".join(line for line in info.splitlines() if "Data format" in line or "duration" in line))
+sys.exit(test.returncode or (0 if tone_ok else 1))

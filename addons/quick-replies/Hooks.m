@@ -1,6 +1,10 @@
 #import "Hooks.h"
 #import <objc/runtime.h>
 
+/// Copies the phone's Handoff tone into Library/Sounds once (AlertTone.swift; kept out of Hooks.h,
+/// which Swift also reads).
+extern void hqr_prepare_tone(void);
+
 @implementation HQRServer
 @end
 
@@ -144,5 +148,6 @@ __attribute__((constructor)) static void start(void) {
         servers = [NSMutableDictionary dictionary];
         sessions = [NSHashTable weakObjectsHashTable];
         hookRequests();
+        hqr_prepare_tone();
     }
 }
