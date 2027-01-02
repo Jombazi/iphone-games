@@ -48,6 +48,51 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["library.open"].exists)
     }
 
+    /// The folder is at the right of each note, except in the list of one folder.
+    @MainActor func testFolderNamesInTheLists() throws {
+        let long = "Receipts and warranties of the kitchen appliances"
+        let files = [
+            "Maple.md": "Maple\nCheck the watering schedule",
+            "Home/Networking/Router.md": "Router\nGuest network, DNS settings and the address of the printer upstairs",
+            "Home/Lamp.md": "Lamp",
+            "\(long)/Oven.md": "Oven\nThe warranty ends in the spring of the year after next",
+            "سفر/رحلة.md": "رحلة\nالخروج الساعة 7 صباحا ثم الاتصال بالفندق قبل الوصول",
+            ".notts/bookmarks.json": "{\"version\": 1, \"bookmarks\": [\"Home/Networking/Router.md\", \"Maple.md\"]}"
+        ]
+        let places = ["Maple": "Notes", "Router": "Networking", "Lamp": "Home", "Oven": long, "رحلة": "سفر"]
+        for layout in ["tiles", "bar"] {
+            for lines in ["1", "0", "3"] {
+                let name = "folder-names-\(layout)-\(lines)"
+                let (app, _) = try launchOnServer(files, ["-listLayout", layout, "-listPreviewLines", "<integer>\(lines)</integer>"])
+                app.buttons["library.open"].tap()
+                func check(_ titles: [String]) {
+                    for title in titles {
+                        XCTAssertTrue(row(app, title).waitForExistence(timeout: 10), "\(name) \(title)")
+                        XCTAssertTrue(row(app, title).label.hasSuffix(", Folder " + places[title]!), "\(name) \(row(app, title).label)")
+                    }
+                }
+                check(places.keys.sorted())
+                sleep(1); shot(name + "-all")
+                let marks = app.buttons["Bookmarks"].firstMatch, home = app.buttons["Home"].firstMatch
+                touch(marks)
+                XCTAssertTrue(row(app, "Lamp").waitForNonExistence(timeout: 5), name)
+                check(["Maple", "Router"])
+                sleep(1); shot(name + "-bookmarks")
+                if layout == "tiles" { touch(app.buttons["Folders"].firstMatch) } else { touch(marks) }
+                check(["Lamp"])
+                touch(home)
+                XCTAssertTrue(row(app, "Maple").waitForNonExistence(timeout: 5), name)
+                XCTAssertTrue(row(app, "Lamp").exists, name)
+                XCTAssertFalse(row(app, "Lamp").label.contains("Folder"), name)
+                sleep(1); shot(name + "-one-folder")
+                app.textFields["Search"].tap()
+                app.textFields["Search"].typeText("Router")
+                check(["Router"])
+                app.terminate()
+            }
+        }
+    }
+
     @MainActor func testSwipePreservesDraftAndOpensReadableLibrary() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-nottsUITests"]
@@ -515,7 +560,7 @@ final class NottsUITests: XCTestCase {
         XCTAssertTrue(text.hasSuffix("\nEndls -la\ncd /optgit push"), text)
     }
     /// Starts the app on a server that is a folder on the Mac. Its interval is 15 minutes, so only the app's own triggers sync in time.
-    @MainActor private func launchOnServer(_ files: [String: String], pull: Bool = true, hold: Bool = false) throws -> (XCUIApplication, URL) {
+    @MainActor private func launchOnServer(_ files: [String: String], _ arguments: [String] = [], pull: Bool = true, hold: Bool = false) throws -> (XCUIApplication, URL) {
         let server = URL(fileURLWithPath: "/tmp/notts-server-" + UUID().uuidString, isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: server) }
         try FileManager.default.createDirectory(at: server, withIntermediateDirectories: true)
@@ -525,7 +570,7 @@ final class NottsUITests: XCTestCase {
             try Data(text.utf8).write(to: file)
         }
         let app = XCUIApplication()
-        app.launchArguments = ["-nottsUITests"]
+        app.launchArguments = ["-nottsUITests"] + arguments
         app.launchEnvironment = ["NOTTS_SERVER": server.path, "NOTTS_PULL": pull ? "YES" : "NO", "NOTTS_HOLD": hold ? "YES" : "NO"]
         app.launch()
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 8))

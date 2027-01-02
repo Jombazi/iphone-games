@@ -1176,7 +1176,7 @@ struct LibraryScreen: View, Equatable {
                     .onMove { model.moveBookmarks($0, $1, visible: marked.map(\.path)) }
                 if marked.isEmpty { nothing }
             } else {
-                rows(pinnedFirst(sorted(inside(current, listed))))
+                rows(pinnedFirst(sorted(inside(current, listed))), inFolder: current != nil)
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden)
@@ -1189,20 +1189,22 @@ struct LibraryScreen: View, Equatable {
         guard let folder else { return notes }
         return notes.filter { NoteNaming.folder($0.path) == folder }
     }
-    @ViewBuilder private func rows(_ notes: [VaultNote]) -> some View {
-        ForEach(notes) { row($0) }
+    @ViewBuilder private func rows(_ notes: [VaultNote], inFolder: Bool = false) -> some View {
+        ForEach(notes) { row($0, inFolder: inFolder) }
         if notes.isEmpty { nothing }
     }
     private var nothing: some View {
         Text("No notes").font(.system(size: 15 * unit)).foregroundStyle(Color(Theme.listCaption))
             .padding(.vertical, 18).listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
-    private func row(_ note: VaultNote, canReorder: Bool = false) -> some View {
+    /// A list of one folder does not repeat its name on every note.
+    private func row(_ note: VaultNote, canReorder: Bool = false, inFolder: Bool = false) -> some View {
         let marked = model.bookmarks.contains(note.path), pin = pinned.contains(note.id.uuidString)
         let summary = model.summary(note), preview = prefs.previewLines > 0 ? summary.preview : ""
         let date = prefs.dates ? note.modified.map { NoteNaming.when($0) } : nil
-        let spoken = [summary.title, pin ? "Pinned" : nil, marked ? "Bookmarked" : nil, date, preview.isEmpty ? nil : preview]
-        return Button { open(note) } label: { card(title: summary.title, preview: preview, date: date, pin: pin, marked: marked) }
+        let folder = inFolder ? nil : (NoteNaming.folderName(NoteNaming.folder(note.path)) as NSString).lastPathComponent
+        let spoken = [summary.title, pin ? "Pinned" : nil, marked ? "Bookmarked" : nil, date, preview.isEmpty ? nil : preview, folder.map { "Folder " + $0 }]
+        return Button { open(note) } label: { card(title: summary.title, preview: preview, date: date, folder: folder, pin: pin, marked: marked) }
             .buttonStyle(.plain)
             .accessibilityLabel(spoken.compactMap { $0 }.joined(separator: ", "))
             .listRowInsets(tiles ? EdgeInsets(top: 0, leading: 12, bottom: 3.4, trailing: 9) : EdgeInsets())
@@ -1218,8 +1220,9 @@ struct LibraryScreen: View, Equatable {
                 Button(role: .destructive) { delete(note) } label: { Label("Delete", systemImage: "trash") }
             }
     }
-    private func card(title: String, preview: String, date: String?, pin: Bool, marked: Bool) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+    private func card(title: String, preview: String, date: String?, folder: String?, pin: Bool, marked: Bool) -> some View {
+        let small = (tiles ? 12.6 : 13.5) * unit
+        return HStack(alignment: .top, spacing: 0) {
             VStack(spacing: 4) {
                 if pin { Image(systemName: "pin.fill").foregroundStyle(Color(Theme.listPin)) }
                 if marked { Image(systemName: "bookmark.fill").foregroundStyle(Color(Theme.listTint)) }
@@ -1232,11 +1235,22 @@ struct LibraryScreen: View, Equatable {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let date { Text(date).font(.system(size: 13 * unit)).foregroundStyle(Color(Theme.listCaption)).fixedSize() }
                 }
-                if !preview.isEmpty {
-                    Text(preview).font(.system(size: (tiles ? 12.6 : 13.5) * unit)).lineLimit(prefs.previewLines)
-                        .foregroundStyle(Color(tiles ? Theme.listPreview : Theme.listFaint))
-                        .multilineTextAlignment(side(preview) == .trailing ? .trailing : .leading)
-                        .frame(maxWidth: .infinity, alignment: side(preview))
+                if !preview.isEmpty || folder != nil {
+                    // The stack offers the folder half of the line at most, and the preview gets what is left.
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(preview).lineLimit(max(prefs.previewLines, 1))
+                            .foregroundStyle(Color(tiles ? Theme.listPreview : Theme.listFaint))
+                            .multilineTextAlignment(side(preview) == .trailing ? .trailing : .leading)
+                            .frame(maxWidth: .infinity, alignment: side(preview))
+                        if let folder {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Image(systemName: "folder").imageScale(.small)
+                                Text(folder).lineLimit(1)
+                            }
+                            .foregroundStyle(Color(Theme.listTint))
+                        }
+                    }
+                    .font(.system(size: small))
                 }
             }
         }
