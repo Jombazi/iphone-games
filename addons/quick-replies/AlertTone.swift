@@ -1,10 +1,13 @@
-// Copies the phone's own Handoff tone into Library/Sounds once, so a push with
-// "sound": "Handoff.caf" plays it for this app only. Alert sounds must be PCM and
+// Copies the phone's own Handoff tone into Library/Sounds once, 7 dB louder, so a push with
+// "sound": "Handoff7.caf" plays it for this app only. Alert sounds must be PCM and
 // under 30 seconds, so the copy is converted like JombTones does.
 import AVFoundation
 import Foundation
 
-private let toneName = "Handoff.caf"
+private let toneName = "Handoff7.caf"
+private let boostDB = 7.0
+// The boost is lowered if it would push the loudest sample above this, so nothing distorts.
+private let ceilingDB = -0.5
 private let toneSource = "/System/Library/PrivateFrameworks/ToneLibrary.framework/AlertTones/EncoreInfinitum/Handoff-EncoreInfinitum.caf"
 
 @_cdecl("hqr_prepare_tone")
@@ -40,6 +43,16 @@ private func convert(_ source: URL, to target: URL) throws {
         throw CocoaError(.fileReadCorruptFile)
     }
     try input.read(into: buffer, frameCount: frames)
+    if let data = buffer.floatChannelData {
+        let channels = Int(format.channelCount), count = Int(buffer.frameLength)
+        var peak: Float = 0
+        for c in 0..<channels { for i in 0..<count { peak = max(peak, abs(data[c][i])) } }
+        if peak > 0 {
+            let db = min(boostDB, max(ceilingDB - 20 * log10(Double(peak)), 0))
+            let factor = Float(pow(10, db / 20))
+            for c in 0..<channels { for i in 0..<count { data[c][i] = max(-1, min(1, data[c][i] * factor)) } }
+        }
+    }
     let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: format.sampleRate,
                                    AVNumberOfChannelsKey: format.channelCount, AVLinearPCMBitDepthKey: 16,
                                    AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
